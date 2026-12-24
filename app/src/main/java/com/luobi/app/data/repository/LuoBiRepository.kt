@@ -7,11 +7,17 @@ import androidx.room.withTransaction
 import com.luobi.app.data.local.DailyNoteEntity
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.DemoPhotoGenerator
+import com.luobi.app.data.local.DemoResourceGenerator
 import com.luobi.app.data.local.GoalEntity
+import com.luobi.app.data.local.ImportedResourceFile
 import com.luobi.app.data.local.LocalPhotoManager
+import com.luobi.app.data.local.LocalResourceManager
 import com.luobi.app.data.local.LuoBiDatabase
 import com.luobi.app.data.local.LuoBiPrefKeys
 import com.luobi.app.data.local.PhotoAttachmentEntity
+import com.luobi.app.data.local.ResourceFolderEntity
+import com.luobi.app.data.local.ResourceItemEntity
+import com.luobi.app.data.local.ResourceTypes
 import com.luobi.app.data.local.StuckPointEntity
 import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
@@ -19,8 +25,17 @@ import com.luobi.app.data.local.SubjectGroupEntity
 import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.data.local.WeeklyReviewEntity
 import com.luobi.app.data.local.luobiDataStore
+import com.luobi.app.reminder.EveningReviewReminderScheduler
+import com.luobi.app.security.LocalBiometricKeyWrapper
+import com.luobi.app.security.SecretAccountPayload
+import com.luobi.app.security.SecretVaultManager
+import com.luobi.app.security.VaultCrypto
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -35,6 +50,26 @@ data class AppPreferencesState(
     val demoDataLoaded: Boolean = false,
     val goalMotto: String = "静水流深，一日一进",
     val notificationGuideDismissed: Boolean = false,
+    // Stage 4: Reminders, Backup & Private Vault
+    val eveningReviewEnabled: Boolean = false,
+    val eveningReviewHour: Int = 22,
+    val eveningReviewMinute: Int = 0,
+    val backupReminderEnabled: Boolean = true,
+    val lastBackupMillis: Long = 0L,
+    val hasVaultPassphrase: Boolean = false,
+    val vaultAutoLockSeconds: Int = 180,
+    val vaultBiometricEnabled: Boolean = false,
+    val vaultSaltB64: String = "",
+    val vaultVerifierB64: String = "",
+    val vaultBiometricWrappedKey: String = "",
+)
+
+data class LocalStorageStats(
+    val photoCount: Int,
+    val photoBytes: Long,
+    val resourceFileCount: Int,
+    val resourceBytes: Long,
+    val cacheBytes: Long,
 )
 
 data class DeletedTodoSnapshot(
@@ -50,14 +85,18 @@ data class DeletedStuckPointSnapshot(
 class LuoBiRepository(
     private val context: Context,
     private val database: LuoBiDatabase,
+    private val vaultManager: SecretVaultManager,
 ) {
     private val subjectDao = database.subjectDao()
     private val sessionDao = database.studySessionDao()
     private val todayDao = database.todayDao()
     private val calendarReviewDao = database.calendarReviewDao()
+    private val resourceDao = database.resourceDao()
     private val dataStore = context.luobiDataStore
 
     val preferencesFlow: Flow<AppPreferencesState> = dataStore.data.map { prefs ->
+        val salt = prefs[LuoBiPrefKeys.VAULT_SALT_B64].orEmpty()
+        val verifier = prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64].orEmpty()
         AppPreferencesState(
             selectedSubjectId = prefs[LuoBiPrefKeys.SELECTED_SUBJECT_ID],
             dailyGoalMinutes = prefs[LuoBiPrefKeys.DAILY_GOAL_MINUTES] ?: 240,
@@ -66,6 +105,17 @@ class LuoBiRepository(
             demoDataLoaded = prefs[LuoBiPrefKeys.DEMO_DATA_LOADED] ?: false,
             goalMotto = prefs[LuoBiPrefKeys.GOAL_MOTTO] ?: "静水流深，一日一进",
             notificationGuideDismissed = prefs[LuoBiPrefKeys.NOTIFICATION_GUIDE_DISMISSED] ?: false,
+            eveningReviewEnabled = prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false,
+            eveningReviewHour = prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22,
+            eveningReviewMinute = prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0,
+            backupReminderEnabled = prefs[LuoBiPrefKeys.BACKUP_REMINDER_ENABLED] ?: true,
+            lastBackupMillis = prefs[LuoBiPrefKeys.LAST_BACKUP_MILLIS] ?: 0L,
+            hasVaultPassphrase = salt.isNotBlank() && verifier.isNotBlank(),
+            vaultAutoLockSeconds = prefs[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] ?: 180,
+            vaultBiometricEnabled = prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] ?: false,
+            vaultSaltB64 = salt,
+            vaultVerifierB64 = verifier,
+            vaultBiometricWrappedKey = prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY].orEmpty(),
         )
     }
 
@@ -87,6 +137,8 @@ class LuoBiRepository(
     fun observeAllNotes(): Flow<List<DailyNoteEntity>> = calendarReviewDao.observeAllNotes()
     fun observeAllStuckPoints(): Flow<List<StuckPointEntity>> = calendarReviewDao.observeAllStuckPoints()
     fun observeAllWeeklyReviews(): Flow<List<WeeklyReviewEntity>> = calendarReviewDao.observeAllWeeklyReviews()
+    fun observeAllResourceFolders(): Flow<List<ResourceFolderEntity>> = resourceDao.observeAllFolders()
+    fun observeAllResourceItems(): Flow<List<ResourceItemEntity>> = resourceDao.observeAllItems()
 
     fun observeReviewByDate(date: LocalDate): Flow<DailyReviewEntity?> =
         todayDao.observeReviewByDate(date.toEpochDay())
@@ -126,6 +178,464 @@ class LuoBiRepository(
 
     suspend fun setNotificationGuideDismissed(dismissed: Boolean) {
         dataStore.edit { it[LuoBiPrefKeys.NOTIFICATION_GUIDE_DISMISSED] = dismissed }
+    }
+
+    suspend fun setEveningReviewReminder(enabled: Boolean, hour: Int, minute: Int) {
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMinute = minute.coerceIn(0, 59)
+        dataStore.edit {
+            it[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] = enabled
+            it[LuoBiPrefKeys.EVENING_REVIEW_HOUR] = safeHour
+            it[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] = safeMinute
+        }
+        EveningReviewReminderScheduler.schedule(context, enabled, safeHour, safeMinute)
+    }
+
+    suspend fun syncEveningReviewScheduleIfNeeded() {
+        val prefs = preferencesFlow.first()
+        EveningReviewReminderScheduler.schedule(
+            context = context,
+            enabled = prefs.eveningReviewEnabled,
+            hour = prefs.eveningReviewHour,
+            minute = prefs.eveningReviewMinute,
+        )
+    }
+
+    suspend fun setBackupReminderEnabled(enabled: Boolean) {
+        dataStore.edit { it[LuoBiPrefKeys.BACKUP_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setVaultAutoLockSeconds(seconds: Int) {
+        dataStore.edit { it[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] = seconds.coerceAtLeast(0) }
+    }
+
+    // --- Private Vault Management ---
+
+    suspend fun setupVaultPassphrase(passphrase: String): Boolean {
+        if (passphrase.length < 4) return false
+        val (salt, verifier) = vaultManager.setupPassphrase(passphrase)
+        dataStore.edit { prefs ->
+            prefs[LuoBiPrefKeys.VAULT_SALT_B64] = salt
+            prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] = verifier
+            prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
+            prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+        }
+        return true
+    }
+
+    suspend fun unlockVaultWithPassphrase(passphrase: String): Boolean {
+        val prefs = preferencesFlow.first()
+        return vaultManager.unlockWithPassphrase(
+            passphrase = passphrase,
+            saltBase64 = prefs.vaultSaltB64,
+            verifierCiphertext = prefs.vaultVerifierB64,
+        )
+    }
+
+    suspend fun unlockVaultWithBiometric(): Boolean {
+        val prefs = preferencesFlow.first()
+        if (!prefs.vaultBiometricEnabled || prefs.vaultBiometricWrappedKey.isBlank()) return false
+        return vaultManager.unlockWithWrappedBiometricKey(
+            wrappedBase64 = prefs.vaultBiometricWrappedKey,
+            verifierCiphertext = prefs.vaultVerifierB64,
+        )
+    }
+
+    suspend fun setVaultBiometricEnabled(enabled: Boolean): Boolean {
+        if (!enabled) {
+            LocalBiometricKeyWrapper.clearWrapKey()
+            dataStore.edit {
+                it[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
+                it.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+            }
+            return true
+        }
+        val wrapped = vaultManager.wrapCurrentMasterKeyForBiometric() ?: return false
+        dataStore.edit {
+            it[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = true
+            it[LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY] = wrapped
+        }
+        return true
+    }
+
+    /**
+     * 验旧改主口令并对全部已加密私密条目进行单事务全量重加密。
+     */
+    suspend fun changeVaultPassphrase(
+        oldPassphrase: String,
+        newPassphrase: String,
+    ): Result<Int> = withContext(Dispatchers.Default) {
+        if (newPassphrase.length < 4) {
+            return@withContext Result.failure(IllegalArgumentException("新主口令长度至少 4 位"))
+        }
+        val prefs = preferencesFlow.first()
+        if (!prefs.hasVaultPassphrase) {
+            return@withContext Result.failure(IllegalStateException("尚未设置私密主口令"))
+        }
+
+        val oldChars = oldPassphrase.toCharArray()
+        val oldKey = try {
+            VaultCrypto.deriveMasterKey(oldChars, prefs.vaultSaltB64)
+        } finally {
+            oldChars.fill('\u0000')
+        }
+        if (!VaultCrypto.verifyMasterKey(oldKey, prefs.vaultVerifierB64)) {
+            VaultCrypto.wipeBytes(oldKey)
+            return@withContext Result.failure(IllegalArgumentException("旧主口令不正确"))
+        }
+
+        val newSalt = VaultCrypto.generateSaltBase64()
+        val newChars = newPassphrase.toCharArray()
+        val newKey = try {
+            VaultCrypto.deriveMasterKey(newChars, newSalt)
+        } finally {
+            newChars.fill('\u0000')
+        }
+        val newVerifier = VaultCrypto.createVerifier(newKey)
+
+        try {
+            val lockedItems = resourceDao.getAllLockedItemsOnce()
+            val reencrypted = lockedItems.map { item ->
+                val plain = if (VaultCrypto.isEncryptedPayload(item.content)) {
+                    VaultCrypto.decryptString(item.content, oldKey)
+                        ?: throw IllegalStateException("重加密时解密条目失败")
+                } else {
+                    item.content
+                }
+                val newCipher = VaultCrypto.encryptString(plain, newKey)
+                item.copy(content = newCipher, updatedAtMillis = System.currentTimeMillis())
+            }
+
+            database.withTransaction {
+                if (reencrypted.isNotEmpty()) {
+                    resourceDao.updateItems(reencrypted)
+                }
+            }
+
+            vaultManager.replaceUnlockedKey(newKey)
+            val rewrapped = if (prefs.vaultBiometricEnabled) {
+                vaultManager.wrapCurrentMasterKeyForBiometric()
+            } else {
+                null
+            }
+            dataStore.edit { store ->
+                store[LuoBiPrefKeys.VAULT_SALT_B64] = newSalt
+                store[LuoBiPrefKeys.VAULT_VERIFIER_B64] = newVerifier
+                if (prefs.vaultBiometricEnabled && rewrapped != null) {
+                    store[LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY] = rewrapped
+                } else if (prefs.vaultBiometricEnabled) {
+                    store[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
+                    store.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+                }
+            }
+            Result.success(reencrypted.size)
+        } catch (e: Exception) {
+            VaultCrypto.wipeBytes(newKey)
+            Result.failure(e)
+        } finally {
+            VaultCrypto.wipeBytes(oldKey)
+        }
+    }
+
+    // --- Resources Library (Folders & 5 Resource Types) ---
+
+    suspend fun createResourceFolder(parentId: Long?, name: String): Long {
+        val clean = name.trim()
+        val all = resourceDao.getAllFoldersOnce()
+        val maxOrder = all.filter { it.parentId == parentId }.maxOfOrNull { it.sortOrder } ?: -1
+        return resourceDao.insertFolder(
+            ResourceFolderEntity(
+                parentId = parentId,
+                name = clean,
+                sortOrder = maxOrder + 1,
+            ),
+        )
+    }
+
+    suspend fun renameResourceFolder(folder: ResourceFolderEntity, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        resourceDao.updateFolder(folder.copy(name = clean))
+    }
+
+    suspend fun deleteResourceFolder(folder: ResourceFolderEntity) {
+        database.withTransaction {
+            resourceDao.reparentChildFolders(folder.id, folder.parentId)
+            resourceDao.moveItemsOutOfFolder(folder.id, folder.parentId)
+            resourceDao.deleteFolderById(folder.id)
+        }
+    }
+
+    suspend fun importDocumentResource(
+        uri: Uri,
+        expectedType: String,
+    ): ImportedResourceFile? {
+        return LocalResourceManager.importDocumentUri(context, uri, expectedType)
+    }
+
+    suspend fun saveImportedDocumentResource(
+        imported: ImportedResourceFile,
+        title: String,
+        folderId: Long?,
+        subjectId: Long?,
+        isPinned: Boolean = false,
+    ): Long {
+        val now = System.currentTimeMillis()
+        val cleanTitle = title.trim().ifBlank {
+            imported.originalFileName.substringBeforeLast('.')
+        }
+        return resourceDao.insertItem(
+            ResourceItemEntity(
+                folderId = folderId,
+                subjectId = subjectId,
+                type = imported.resolvedType,
+                title = cleanTitle,
+                localRelativePath = imported.relativePath,
+                isPinned = isPinned,
+                isLocked = false,
+                lastOpenedMillis = now,
+                createdAtMillis = now,
+                updatedAtMillis = now,
+                fileSizeBytes = imported.fileSizeBytes,
+                originalFileName = imported.originalFileName,
+            ),
+        )
+    }
+
+    /**
+     * 保存纯文字文档（支持私密锁动态加解密）。
+     */
+    suspend fun saveNoteResource(
+        existing: ResourceItemEntity?,
+        title: String,
+        plainBody: String,
+        folderId: Long?,
+        subjectId: Long?,
+        isPinned: Boolean,
+        isLocked: Boolean,
+    ): Long? {
+        val now = System.currentTimeMillis()
+        val cleanTitle = title.trim().ifBlank { "无标题文档" }
+        val storedContent = if (isLocked) {
+            vaultManager.encrypt(plainBody) ?: return null
+        } else {
+            plainBody
+        }
+        return if (existing == null) {
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = folderId,
+                    subjectId = subjectId,
+                    type = ResourceTypes.NOTE,
+                    title = cleanTitle,
+                    content = storedContent,
+                    isPinned = isPinned,
+                    isLocked = isLocked,
+                    lastOpenedMillis = now,
+                    createdAtMillis = now,
+                    updatedAtMillis = now,
+                ),
+            )
+        } else {
+            resourceDao.updateItem(
+                existing.copy(
+                    folderId = folderId,
+                    subjectId = subjectId,
+                    title = cleanTitle,
+                    content = storedContent,
+                    isPinned = isPinned,
+                    isLocked = isLocked,
+                    updatedAtMillis = now,
+                ),
+            )
+            existing.id
+        }
+    }
+
+    suspend fun saveLinkResource(
+        existing: ResourceItemEntity?,
+        title: String,
+        url: String,
+        note: String,
+        folderId: Long?,
+        subjectId: Long?,
+        isPinned: Boolean,
+    ): Long {
+        val now = System.currentTimeMillis()
+        val cleanUrl = LocalResourceManager.normalizeWebUrl(url)
+        val cleanTitle = title.trim().ifBlank { LocalResourceManager.extractHostDisplay(cleanUrl) }
+        return if (existing == null) {
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = folderId,
+                    subjectId = subjectId,
+                    type = ResourceTypes.LINK,
+                    title = cleanTitle,
+                    content = note.trim(),
+                    url = cleanUrl,
+                    isPinned = isPinned,
+                    isLocked = false,
+                    lastOpenedMillis = now,
+                    createdAtMillis = now,
+                    updatedAtMillis = now,
+                ),
+            )
+        } else {
+            resourceDao.updateItem(
+                existing.copy(
+                    folderId = folderId,
+                    subjectId = subjectId,
+                    title = cleanTitle,
+                    content = note.trim(),
+                    url = cleanUrl,
+                    isPinned = isPinned,
+                    updatedAtMillis = now,
+                ),
+            )
+            existing.id
+        }
+    }
+
+    /**
+     * 保存账号密码卡片（始终开启私密锁，网址/账号/密码/备注整体 AES-256-GCM 加密存入 content，url 留空不落明文）。
+     */
+    suspend fun saveSecretAccountResource(
+        existing: ResourceItemEntity?,
+        platformName: String,
+        payload: SecretAccountPayload,
+        folderId: Long?,
+        subjectId: Long?,
+        isPinned: Boolean,
+    ): Long? {
+        val now = System.currentTimeMillis()
+        val encrypted = vaultManager.encrypt(payload.toJsonString()) ?: return null
+        val cleanTitle = platformName.trim().ifBlank { "未命名账号" }
+        return if (existing == null) {
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = folderId,
+                    subjectId = subjectId,
+                    type = ResourceTypes.SECRET_ACCOUNT,
+                    title = cleanTitle,
+                    content = encrypted,
+                    url = "",
+                    isPinned = isPinned,
+                    isLocked = true,
+                    lastOpenedMillis = now,
+                    createdAtMillis = now,
+                    updatedAtMillis = now,
+                ),
+            )
+        } else {
+            resourceDao.updateItem(
+                existing.copy(
+                    folderId = folderId,
+                    subjectId = subjectId,
+                    title = cleanTitle,
+                    content = encrypted,
+                    url = "",
+                    isPinned = isPinned,
+                    isLocked = true,
+                    updatedAtMillis = now,
+                ),
+            )
+            existing.id
+        }
+    }
+
+    suspend fun updateResourceMeta(
+        item: ResourceItemEntity,
+        title: String,
+        folderId: Long?,
+        subjectId: Long?,
+        isPinned: Boolean,
+    ) {
+        val cleanTitle = title.trim().ifBlank { item.title }
+        resourceDao.updateItem(
+            item.copy(
+                title = cleanTitle,
+                folderId = folderId,
+                subjectId = subjectId,
+                isPinned = isPinned,
+                updatedAtMillis = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun toggleResourcePinned(item: ResourceItemEntity) {
+        resourceDao.setItemPinned(item.id, !item.isPinned, System.currentTimeMillis())
+    }
+
+    suspend fun markResourceOpened(itemId: Long) {
+        resourceDao.markItemOpened(itemId, System.currentTimeMillis())
+    }
+
+    suspend fun deleteResourceItem(item: ResourceItemEntity) {
+        resourceDao.deleteItemById(item.id)
+        if (item.localRelativePath.isNotBlank() &&
+            resourceDao.countReferencesForResourcePath(item.localRelativePath) == 0
+        ) {
+            LocalResourceManager.deleteFileQuietly(context, item.localRelativePath)
+        }
+    }
+
+    fun discardImportedResourceFile(relativePath: String) {
+        LocalResourceManager.deleteFileQuietly(context, relativePath)
+    }
+
+    fun decryptResourceNote(item: ResourceItemEntity): String? {
+        if (!item.isLocked) return item.content
+        return vaultManager.decrypt(item.content)
+    }
+
+    fun decryptSecretAccount(item: ResourceItemEntity): SecretAccountPayload? {
+        val plain = vaultManager.decrypt(item.content) ?: return null
+        return SecretAccountPayload.fromJsonString(plain)
+    }
+
+    // --- Storage & Cache Maintenance ---
+
+    suspend fun calculateLocalStorageStats(): LocalStorageStats = withContext(Dispatchers.IO) {
+        val photos = LocalPhotoManager.photosDir(context).listFiles()?.filter { it.isFile }.orEmpty()
+        val resources = LocalResourceManager.resourcesDir(context).listFiles()?.filter { it.isFile }.orEmpty()
+        val cacheBytes = dirSizeBytes(context.cacheDir)
+        LocalStorageStats(
+            photoCount = photos.size,
+            photoBytes = photos.sumOf { it.length() },
+            resourceFileCount = resources.size,
+            resourceBytes = resources.sumOf { it.length() },
+            cacheBytes = cacheBytes,
+        )
+    }
+
+    suspend fun cleanCacheAndOrphans(): Long = withContext(Dispatchers.IO) {
+        var freed = 0L
+        context.cacheDir.listFiles()?.forEach { child ->
+            val size = if (child.isDirectory) dirSizeBytes(child) else child.length()
+            if (child.deleteRecursively()) freed += size
+        }
+        val referencedPhotos = calendarReviewDao.getAllReferencedPaths().toSet()
+        LocalPhotoManager.photosDir(context).listFiles()?.forEach { f ->
+            if (f.isFile) {
+                val rel = "${LocalPhotoManager.PHOTO_DIR_NAME}/${f.name}"
+                if (rel !in referencedPhotos) {
+                    val len = f.length()
+                    if (f.delete()) freed += len
+                }
+            }
+        }
+        val referencedRes = resourceDao.getAllReferencedResourcePaths().toSet()
+        freed += LocalResourceManager.pruneOrphanResourceFiles(context, referencedRes)
+        freed
+    }
+
+    private fun dirSizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var total = 0L
+        dir.walkTopDown().forEach { f ->
+            if (f.isFile) total += f.length()
+        }
+        return total
     }
 
     // --- Stage Groups ---
@@ -837,10 +1347,13 @@ class LuoBiRepository(
         fun millisAt(date: LocalDate, hour: Int, minute: Int): Long =
             date.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
 
-        // 清理旧照片并离线生成 2 张暖纸手绘风演示图
+        // 清理旧照片与旧演示文档并离线生成
         LocalPhotoManager.clearAllPhotoFiles(context)
+        LocalResourceManager.clearAllResourceFiles(context)
         val mathDiagramPath = DemoPhotoGenerator.generateMathPolarDiagram(context)
         val dsDiagramPath = DemoPhotoGenerator.generateBinaryTreeDiagram(context)
+        val demoPdf = DemoResourceGenerator.generateDemoMathPdf(context)
+        val demoDocx = DemoResourceGenerator.generateDemoWordDocx(context)
 
         var firstSubjectId = 0L
 
@@ -856,6 +1369,8 @@ class LuoBiRepository(
             calendarReviewDao.deleteAllDailyPhotos()
             calendarReviewDao.deleteAllStuckPoints()
             calendarReviewDao.deleteAllWeeklyReviews()
+            resourceDao.deleteAllItems()
+            resourceDao.deleteAllFolders()
 
             // Primary Goal
             todayDao.insertGoal(
@@ -1283,6 +1798,98 @@ class LuoBiRepository(
                     createdAtMillis = millisAt(today.minusDays(1), 19, 55),
                 ),
             )
+
+            // Stage 4: Multi-level Resource Folders & Demo Items (PDF / Word / Note / Link)
+            val rootStudyFolderId = resourceDao.insertFolder(
+                ResourceFolderEntity(parentId = null, name = "2026 考研冲刺资料", sortOrder = 0),
+            )
+            val mathFolderId = resourceDao.insertFolder(
+                ResourceFolderEntity(parentId = rootStudyFolderId, name = "高数讲义与错题", sortOrder = 0),
+            )
+            val csFolderId = resourceDao.insertFolder(
+                ResourceFolderEntity(parentId = rootStudyFolderId, name = "408 专业课提纲", sortOrder = 1),
+            )
+            val webFolderId = resourceDao.insertFolder(
+                ResourceFolderEntity(parentId = null, name = "常用学习网址", sortOrder = 1),
+            )
+
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = mathFolderId,
+                    subjectId = mathId,
+                    type = ResourceTypes.PDF,
+                    title = "高数二重积分极坐标速查讲义",
+                    localRelativePath = demoPdf.relativePath,
+                    isPinned = true,
+                    isLocked = false,
+                    lastOpenedMillis = millisAt(today, 9, 5),
+                    createdAtMillis = millisAt(today.minusDays(2), 20, 0),
+                    updatedAtMillis = millisAt(today, 9, 5),
+                    fileSizeBytes = demoPdf.fileSizeBytes,
+                    originalFileName = demoPdf.originalFileName,
+                ),
+            )
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = csFolderId,
+                    subjectId = dsId,
+                    type = ResourceTypes.WORD,
+                    title = "数据结构树与图高频考点提纲",
+                    localRelativePath = demoDocx.relativePath,
+                    isPinned = true,
+                    isLocked = false,
+                    lastOpenedMillis = millisAt(today, 14, 10),
+                    createdAtMillis = millisAt(today.minusDays(3), 18, 30),
+                    updatedAtMillis = millisAt(today, 14, 10),
+                    fileSizeBytes = demoDocx.fileSizeBytes,
+                    originalFileName = demoDocx.originalFileName,
+                ),
+            )
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = mathFolderId,
+                    subjectId = mathId,
+                    type = ResourceTypes.NOTE,
+                    title = "偏心圆换元与中值定理易错清单",
+                    content = "2026年12月24日\n──────────\n1. 见到 x²+y² ≤ 2ax 先画偏心圆草图，θ 范围常为 [-π/2, π/2]，切忌套用整圆 [0, 2π]。\n2. 辅助函数构造优先检查 f'(x)+g'(x)f(x) 形式，乘以 e^{g(x)} 还原。\n\n参考在线公式推导与讲义目录：\nhttps://tutorial.math.lamar.edu/Classes/CalcIII/DIPolarCoords.aspx\n也可回看学校题库 www.icourse163.org 强化篇第 4 讲。",
+                    isPinned = false,
+                    isLocked = false,
+                    lastOpenedMillis = millisAt(today, 11, 20),
+                    createdAtMillis = millisAt(today.minusDays(1), 21, 10),
+                    updatedAtMillis = millisAt(today, 11, 20),
+                ),
+            )
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = webFolderId,
+                    subjectId = englishId,
+                    type = ResourceTypes.LINK,
+                    title = "中国研究生招生信息网（研招网）",
+                    url = "https://yz.chsi.com.cn",
+                    content = "查报名公告、准考证下载与院校专业目录",
+                    isPinned = true,
+                    isLocked = false,
+                    lastOpenedMillis = millisAt(today.minusDays(1), 16, 0),
+                    createdAtMillis = millisAt(today.minusDays(5), 10, 0),
+                    updatedAtMillis = millisAt(today.minusDays(1), 16, 0),
+                ),
+            )
+            resourceDao.insertItem(
+                ResourceItemEntity(
+                    folderId = webFolderId,
+                    subjectId = coaId,
+                    type = ResourceTypes.LINK,
+                    title = "中国大学 MOOC · 计算机组成原理",
+                    url = "https://www.icourse163.org",
+                    content = "重点二刷第 4 章 Cache 组相联映射与流水线冒险",
+                    isPinned = false,
+                    isLocked = false,
+                    lastOpenedMillis = millisAt(today.minusDays(2), 19, 0),
+                    createdAtMillis = millisAt(today.minusDays(6), 15, 0),
+                    updatedAtMillis = millisAt(today.minusDays(2), 19, 0),
+                ),
+            )
+
             // Keep unused IDs cleanly referenced
             @Suppress("UNUSED_VARIABLE")
             val _refs = listOf(todayFirstThingId, englishTodoId)
@@ -1298,6 +1905,8 @@ class LuoBiRepository(
     }
 
     suspend fun clearAllData() {
+        vaultManager.lock()
+        LocalBiometricKeyWrapper.clearWrapKey()
         database.withTransaction {
             sessionDao.deleteAllSessions()
             subjectDao.deleteAllSubjects()
@@ -1310,12 +1919,19 @@ class LuoBiRepository(
             calendarReviewDao.deleteAllDailyPhotos()
             calendarReviewDao.deleteAllStuckPoints()
             calendarReviewDao.deleteAllWeeklyReviews()
+            resourceDao.deleteAllItems()
+            resourceDao.deleteAllFolders()
         }
         LocalPhotoManager.clearAllPhotoFiles(context)
+        LocalResourceManager.clearAllResourceFiles(context)
         dataStore.edit { prefs ->
             prefs.remove(LuoBiPrefKeys.SELECTED_SUBJECT_ID)
             prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] = -1L
             prefs[LuoBiPrefKeys.DEMO_DATA_LOADED] = false
+            prefs.remove(LuoBiPrefKeys.VAULT_SALT_B64)
+            prefs.remove(LuoBiPrefKeys.VAULT_VERIFIER_B64)
+            prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
+            prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
         }
     }
 

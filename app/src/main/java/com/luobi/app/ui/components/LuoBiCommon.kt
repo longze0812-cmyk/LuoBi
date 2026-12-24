@@ -230,6 +230,7 @@ enum class EmptyIllustrationKind {
     ANALYTICS_CHART,
     CALENDAR_DESK,
     BLOCKER_LIGHT,
+    RESOURCE_SHELF,
 }
 
 @Composable
@@ -444,6 +445,51 @@ fun LuoBiEmptyIllustration(
                     path = checkPath,
                     color = LuoBiColors.AccentPine,
                     style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+
+            EmptyIllustrationKind.RESOURCE_SHELF -> {
+                // 极简书房文件夹与书签插画
+                val tabPath = Path().apply {
+                    moveTo(w * 0.18f, h * 0.34f)
+                    lineTo(w * 0.18f, h * 0.28f)
+                    lineTo(w * 0.42f, h * 0.28f)
+                    lineTo(w * 0.48f, h * 0.34f)
+                    close()
+                }
+                drawPath(path = tabPath, color = LuoBiColors.AccentPineSoft)
+                drawRoundRect(
+                    color = LuoBiColors.CardIvory,
+                    topLeft = Offset(w * 0.18f, h * 0.34f),
+                    size = Size(w * 0.64f, h * 0.42f),
+                    cornerRadius = CornerRadius(9.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                    topLeft = Offset(w * 0.18f, h * 0.34f),
+                    size = Size(w * 0.64f, h * 0.42f),
+                    cornerRadius = CornerRadius(9.dp.toPx()),
+                    style = stroke,
+                )
+                drawLine(
+                    color = LuoBiColors.DividerStroke,
+                    start = Offset(w * 0.30f, h * 0.49f),
+                    end = Offset(w * 0.68f, h * 0.49f),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = LuoBiColors.DividerStroke,
+                    start = Offset(w * 0.30f, h * 0.60f),
+                    end = Offset(w * 0.56f, h * 0.60f),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawRoundRect(
+                    color = LuoBiColors.StampVermilion.copy(alpha = 0.8f),
+                    topLeft = Offset(w * 0.62f, h * 0.55f),
+                    size = Size(w * 0.10f, w * 0.12f),
+                    cornerRadius = CornerRadius(2.5.dp.toPx()),
                 )
             }
         }

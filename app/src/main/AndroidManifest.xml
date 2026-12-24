@@ -50,6 +50,10 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <receiver
+            android:name=".reminder.EveningReviewReminderReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>

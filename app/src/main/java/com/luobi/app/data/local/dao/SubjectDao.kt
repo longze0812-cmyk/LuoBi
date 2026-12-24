@@ -46,6 +46,9 @@ interface SubjectDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGroup(group: SubjectGroupEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGroups(groups: List<SubjectGroupEntity>)
+
     @Update
     suspend fun updateGroup(group: SubjectGroupEntity)
 
@@ -60,6 +63,9 @@ interface SubjectDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSubject(subject: SubjectEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSubjects(subjects: List<SubjectEntity>)
 
     @Update
     suspend fun updateSubject(subject: SubjectEntity)

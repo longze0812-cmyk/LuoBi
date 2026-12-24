@@ -1271,6 +1271,24 @@ fun buildWeeklyPlainTextReport(
     sb.appendLine(
         "- 卡点进展：本周新增 ${metrics.blockersAddedInWeek} 项，已解决 ${metrics.blockersResolvedInWeek} 项，当前待解 ${metrics.unresolvedBlockers.size} 项",
     )
+    // 本周高光摘要（仅从本周每日复盘收获要点提炼，绝不读取资料库或私密/密码卡片）
+    val dailyHighlightSummaries = metrics.weekDailyReviews
+        .filter { it.fieldOne.isNotBlank() }
+        .take(2)
+        .map { rev ->
+            val d = LocalDate.ofEpochDay(rev.dateEpochDay)
+            val snippet = rev.fieldOne.trim().replace("\n", " ").let {
+                if (it.length > 26) it.take(26) + "…" else it
+            }
+            "${d.monthValue}/${d.dayOfMonth} $snippet"
+        }
+    if (dailyHighlightSummaries.isNotEmpty() || metrics.weekPhotoPaths.isNotEmpty()) {
+        val parts = buildList {
+            if (dailyHighlightSummaries.isNotEmpty()) add(dailyHighlightSummaries.joinToString("；"))
+            if (metrics.weekPhotoPaths.isNotEmpty()) add("共留存 ${metrics.weekPhotoPaths.size} 张笔记照片")
+        }
+        sb.appendLine("- 本周高光摘要：${parts.joinToString(" · ")}")
+    }
 
     if (metrics.subjectStats.isNotEmpty()) {
         sb.appendLine()

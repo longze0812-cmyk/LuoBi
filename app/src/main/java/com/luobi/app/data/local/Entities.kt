@@ -128,7 +128,20 @@ data class WeeklyReviewEntity(
     val blockersReflection: String = "", // 卡点与走神反思
 )
 
-@Entity(tableName = "resource_folders")
+object ResourceTypes {
+    const val PDF = "pdf"
+    const val WORD = "word"
+    const val NOTE = "note"
+    const val LINK = "link"
+    const val SECRET_ACCOUNT = "secret_account"
+}
+
+@Entity(
+    tableName = "resource_folders",
+    indices = [
+        Index(value = ["parentId"]),
+    ],
+)
 data class ResourceFolderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val parentId: Long? = null,
@@ -136,7 +149,13 @@ data class ResourceFolderEntity(
     val sortOrder: Int = 0,
 )
 
-@Entity(tableName = "resource_items")
+@Entity(
+    tableName = "resource_items",
+    indices = [
+        Index(value = ["folderId"]),
+        Index(value = ["subjectId"]),
+    ],
+)
 data class ResourceItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val folderId: Long? = null,
@@ -150,4 +169,7 @@ data class ResourceItemEntity(
     val isLocked: Boolean = false,
     val lastOpenedMillis: Long = 0,
     val createdAtMillis: Long = 0,
+    val updatedAtMillis: Long = 0,
+    val fileSizeBytes: Long = 0,
+    val originalFileName: String = "",
 )

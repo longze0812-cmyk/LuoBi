@@ -26,4 +26,12 @@ object LuoBiPrefKeys {
     val DEMO_DATA_LOADED = booleanPreferencesKey("demo_data_loaded")
     val GOAL_MOTTO = stringPreferencesKey("goal_motto")
     val NOTIFICATION_GUIDE_DISMISSED = booleanPreferencesKey("notification_guide_dismissed")
+
+    // Stage 4: Backup & Private Vault preferences
+    val LAST_BACKUP_MILLIS = longPreferencesKey("last_backup_millis")
+    val VAULT_SALT_B64 = stringPreferencesKey("vault_salt_b64")
+    val VAULT_VERIFIER_B64 = stringPreferencesKey("vault_verifier_b64")
+    val VAULT_AUTO_LOCK_SECONDS = intPreferencesKey("vault_auto_lock_seconds")
+    val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
+    val VAULT_BIOMETRIC_WRAPPED_KEY = stringPreferencesKey("vault_biometric_wrapped_key")
 }

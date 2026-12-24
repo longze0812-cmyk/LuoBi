@@ -6,4 +6,7 @@
     <files-path
         name="luobi_photos"
         path="luobi_photos/" />
+    <files-path
+        name="luobi_resources"
+        path="luobi_resources/" />
 </paths>

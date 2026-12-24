@@ -88,8 +88,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.luobi.app.data.local.DailyNoteEntity
+import com.luobi.app.data.local.ResourceFolderEntity
+import com.luobi.app.data.local.ResourceItemEntity
 import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
+import com.luobi.app.ui.resources.FocusResourcesDrawerSheet
 import com.luobi.app.timer.FocusTimerUiState
 import com.luobi.app.timer.TimerMode
 import com.luobi.app.timer.TimerStatus
@@ -116,9 +119,13 @@ fun FocusTimerScreen(
     selectedSubjectId: Long?,
     recentSessions: List<StudySessionEntity>,
     todaySparkNotes: List<DailyNoteEntity>,
+    resourceFolders: List<ResourceFolderEntity>,
+    allResources: List<ResourceItemEntity>,
+    isVaultUnlocked: Boolean,
     hapticsEnabled: Boolean,
     notificationGuideDismissed: Boolean,
     onBack: () -> Unit,
+    onOpenResourceFromFocus: (ResourceItemEntity) -> Unit,
     onSelectSubject: (SubjectEntity) -> Unit,
     onSetMode: (TimerMode) -> Unit,
     onSetTargetMinutes: (Int) -> Unit,
@@ -147,11 +154,18 @@ fun FocusTimerScreen(
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val reduceMotion = rememberReduceMotion()
 
-    val currentSubject = remember(timerState.subjectId, selectedSubjectId, activeSubjects, allSubjectsMap) {
+    val currentSubject = remember(
+        timerState.isActiveSession,
+        timerState.subjectId,
+        selectedSubjectId,
+        activeSubjects,
+        allSubjectsMap,
+    ) {
+        val fallback = activeSubjects.firstOrNull { it.id == selectedSubjectId } ?: activeSubjects.firstOrNull()
         if (timerState.isActiveSession && timerState.subjectId > 0L) {
-            allSubjectsMap[timerState.subjectId]
+            allSubjectsMap[timerState.subjectId] ?: fallback
         } else {
-            activeSubjects.firstOrNull { it.id == selectedSubjectId } ?: activeSubjects.firstOrNull()
+            fallback
         }
     }
 
@@ -879,9 +893,18 @@ fun FocusTimerScreen(
         )
     }
 
-    // 资料速查占位抽屉（阶段 4 正式接入）
+    // 资料速查抽屉（阶段 4 正式接入真实科目绑定资料列表）
     if (showResourcesPlaceholderSheet) {
-        ResourcesDrawerPlaceholderSheet(onDismiss = { showResourcesPlaceholderSheet = false })
+        FocusResourcesDrawerSheet(
+            currentSubject = currentSubject,
+            allSubjectsMap = allSubjectsMap,
+            folders = resourceFolders,
+            allResources = allResources,
+            isVaultUnlocked = isVaultUnlocked,
+            hapticsEnabled = hapticsEnabled,
+            onDismiss = { showResourcesPlaceholderSheet = false },
+            onOpenResource = onOpenResourceFromFocus,
+        )
     }
 
     // 右上角「+」闪念速记抽屉
@@ -1116,56 +1139,6 @@ private fun SubjectPickerSheet(
                     }
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ResourcesDrawerPlaceholderSheet(onDismiss: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = LuoBiColors.PaperBackground,
-        dragHandle = null,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.FolderOpen,
-                contentDescription = null,
-                tint = LuoBiColors.AccentPine,
-                modifier = Modifier.size(34.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "专注资料速查抽屉",
-                style = MaterialTheme.typography.titleLarge,
-                color = LuoBiColors.InkPrimary,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "专注过程中无需跳出计时器，可在此直接查阅关联科目的讲义 PDF、公式速查笔记与常用学习网址。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = LuoBiColors.InkSecondary,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = LuoBiColors.SecondaryFill,
-            ) {
-                Text(
-                    text = "阶段 4 正式接入真实资料库",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LuoBiColors.AccentPine,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

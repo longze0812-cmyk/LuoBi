@@ -1,0 +1,109 @@
+package com.luobi.app
+
+import com.luobi.app.data.local.DailyReviewEntity
+import com.luobi.app.data.local.StudySessionEntity
+import com.luobi.app.data.local.SubjectEntity
+import com.luobi.app.data.local.TodoEntity
+import com.luobi.app.security.SecretAccountPayload
+import com.luobi.app.security.VaultCrypto
+import com.luobi.app.ui.calendar.buildWeeklyPlainTextReport
+import com.luobi.app.ui.calendar.computeWeeklyMetrics
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+
+class VaultCryptoAndWeeklyReportTest {
+
+    @Test
+    fun pbkdf2AesGcmCrossDeviceRecoveryAndTamperDetection() {
+        val salt = VaultCrypto.generateSaltBase64()
+        val key1 = VaultCrypto.deriveMasterKey("luobi2026".toCharArray(), salt)
+        val verifier = VaultCrypto.createVerifier(key1)
+
+        // Simulate a new device restoring only salt + verifier + encrypted payload from .zip
+        val key2 = VaultCrypto.deriveMasterKey("luobi2026".toCharArray(), salt)
+        assertTrue(VaultCrypto.verifyMasterKey(key2, verifier))
+
+        val wrongKey = VaultCrypto.deriveMasterKey("wrongpass".toCharArray(), salt)
+        assertFalse(VaultCrypto.verifyMasterKey(wrongKey, verifier))
+
+        val payload = SecretAccountPayload(
+            url = "https://yz.chsi.com.cn",
+            account = "kaoyan2026@edu.cn",
+            password = "LuoBi#2026!",
+            note = "统考准考证下载",
+        )
+        val cipherA = VaultCrypto.encryptString(payload.toJsonString(), key1)
+        val cipherB = VaultCrypto.encryptString(payload.toJsonString(), key1)
+        assertTrue(VaultCrypto.isEncryptedPayload(cipherA))
+        assertNotEquals("Each AES-GCM encryption must use a fresh random IV", cipherA, cipherB)
+        assertFalse("Ciphertext must not leak plaintext password", cipherA.contains("LuoBi#2026!"))
+
+        val decrypted = VaultCrypto.decryptString(cipherA, key2)
+        assertEquals(payload, SecretAccountPayload.fromJsonString(decrypted!!))
+        assertNull(VaultCrypto.decryptString(cipherA, wrongKey))
+    }
+
+    @Test
+    fun weeklyMetricsAndPlainTextReportStayConsistentAndIncludeHighlights() {
+        val monday = LocalDate.of(2026, 12, 21)
+        val sunday = monday.plusDays(6)
+        val zone = ZoneId.systemDefault()
+        val startMs = monday.atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
+
+        val math = SubjectEntity(id = 1, groupId = 1, name = "高等数学", colorId = "indigo")
+        val sessions = listOf(
+            StudySessionEntity(
+                id = 1,
+                subjectId = 1,
+                dateEpochDay = monday.toEpochDay(),
+                startTimeMillis = startMs,
+                endTimeMillis = startMs + 3600_000L,
+                durationSeconds = 3600L,
+            ),
+        )
+        val todos = listOf(
+            TodoEntity(id = 1, title = "做题1", dateEpochDay = monday.toEpochDay(), isDone = true),
+            TodoEntity(id = 2, title = "做题2", dateEpochDay = monday.toEpochDay(), isDone = false),
+        )
+        val reviews = listOf(
+            DailyReviewEntity(
+                dateEpochDay = monday.toEpochDay(),
+                stamp = "笃定",
+                fieldOne = "二重积分极坐标换元全部做通",
+            ),
+        )
+
+        val metrics = computeWeeklyMetrics(
+            weekStart = monday,
+            weekEnd = sunday,
+            allSessions = sessions,
+            allTodos = todos,
+            allPhotos = emptyList(),
+            allDailyReviews = reviews,
+            allStuckPoints = emptyList(),
+            allSubjectsMap = mapOf(1L to math),
+        )
+        assertEquals(1, metrics.todosDone)
+        assertEquals(2, metrics.todosTotal)
+        assertEquals(50, metrics.todoCompletionPercent)
+        assertEquals(1, metrics.reviewDays)
+
+        val report = buildWeeklyPlainTextReport(
+            metrics = metrics,
+            allSubjectsMap = mapOf(1L to math),
+            highlights = "本周稳步推进",
+            blockersReflection = "无大卡点",
+            nextWeekAdjustment = "保持节奏",
+            includeBlockers = true,
+        )
+        assertTrue(report.contains("待办完成：1/2 项（50%）"))
+        assertTrue(report.contains("每日复盘：已落印 1/7 天（笃定 1天）"))
+        assertTrue(report.contains("本周高光摘要：12/21 二重积分极坐标换元全部做通"))
+    }
+}

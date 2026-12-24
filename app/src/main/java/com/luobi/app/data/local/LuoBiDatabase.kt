@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.luobi.app.data.local.dao.CalendarReviewDao
+import com.luobi.app.data.local.dao.ResourceDao
 import com.luobi.app.data.local.dao.StudySessionDao
 import com.luobi.app.data.local.dao.SubjectDao
 import com.luobi.app.data.local.dao.TodayDao
@@ -27,7 +28,7 @@ import com.luobi.app.data.local.dao.TodayDao
         ResourceFolderEntity::class,
         ResourceItemEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class LuoBiDatabase : RoomDatabase() {
@@ -35,8 +36,11 @@ abstract class LuoBiDatabase : RoomDatabase() {
     abstract fun studySessionDao(): StudySessionDao
     abstract fun todayDao(): TodayDao
     abstract fun calendarReviewDao(): CalendarReviewDao
+    abstract fun resourceDao(): ResourceDao
 
     companion object {
+        const val CURRENT_VERSION = 3
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // 1. Expand todos with note, first-thing, stuck-point flag, created timestamp
@@ -76,6 +80,23 @@ abstract class LuoBiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE resource_items ADD COLUMN updatedAtMillis INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE resource_items ADD COLUMN fileSizeBytes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE resource_items ADD COLUMN originalFileName TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_resource_folders_parentId` ON `resource_folders` (`parentId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_resource_items_folderId` ON `resource_items` (`folderId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_resource_items_subjectId` ON `resource_items` (`subjectId`)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: LuoBiDatabase? = null
 
@@ -86,7 +107,7 @@ abstract class LuoBiDatabase : RoomDatabase() {
                     LuoBiDatabase::class.java,
                     "luobi.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

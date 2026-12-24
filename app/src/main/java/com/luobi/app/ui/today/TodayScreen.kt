@@ -102,6 +102,7 @@ fun TodayScreen(
     timerState: FocusTimerUiState,
     hapticsEnabled: Boolean,
     hasAnyHistoricalData: Boolean,
+    showBackupOverdueBanner: Boolean = false,
     onSelectSubject: (Long) -> Unit,
     onStartSprintClick: (SubjectEntity?) -> Unit,
     onResumeActiveTimerClick: () -> Unit,
@@ -214,6 +215,42 @@ fun TodayScreen(
                 onClick = onResumeActiveTimerClick,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
+        }
+
+        // 若开启备份提醒且距上次备份超 7 天，展示温和轻提示条
+        if (showBackupOverdueBanner) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .luobiPressFeedback(onClick = onSettingsClick),
+                shape = RoundedCornerShape(13.dp),
+                color = LuoBiColors.CardIvory,
+                border = BorderStroke(1.dp, LuoBiColors.StampVermilion.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 13.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "距上次本地备份已超过 7 天，建议导出 .zip 存档",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LuoBiColors.InkSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "去备份",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LuoBiColors.AccentPine,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))

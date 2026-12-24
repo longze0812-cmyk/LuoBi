@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.luobi.app.data.local.DailyNoteEntity
+import com.luobi.app.data.local.DailyPhotoEntity
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.PhotoAttachmentEntity
 import com.luobi.app.data.local.StuckPointEntity
@@ -79,6 +80,9 @@ interface CalendarReviewDao {
     @Query("DELETE FROM daily_photos")
     suspend fun deleteAllDailyPhotos()
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDailyPhotos(items: List<DailyPhotoEntity>)
+
     // --- Daily Reviews ---
     @Query("SELECT * FROM daily_reviews ORDER BY dateEpochDay DESC")
     fun observeAllDailyReviews(): Flow<List<DailyReviewEntity>>
@@ -132,6 +136,9 @@ interface CalendarReviewDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWeeklyReview(review: WeeklyReviewEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWeeklyReviews(reviews: List<WeeklyReviewEntity>)
 
     @Query("DELETE FROM weekly_reviews")
     suspend fun deleteAllWeeklyReviews()

@@ -23,6 +23,9 @@ interface TodayDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGoal(goal: GoalEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGoals(goals: List<GoalEntity>)
+
     @Update
     suspend fun updateGoal(goal: GoalEntity)
 
@@ -65,6 +68,9 @@ interface TodayDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertReview(review: DailyReviewEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReviews(reviews: List<DailyReviewEntity>)
+
     @Query("DELETE FROM daily_reviews")
     suspend fun deleteAllReviews()
 
@@ -77,6 +83,9 @@ interface TodayDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: DailyNoteEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotes(notes: List<DailyNoteEntity>)
 
     @Query("DELETE FROM daily_notes WHERE id = :id")
     suspend fun deleteNoteById(id: Long)
