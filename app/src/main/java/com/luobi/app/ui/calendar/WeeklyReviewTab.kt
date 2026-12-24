@@ -189,33 +189,46 @@ fun WeeklyReviewTab(
         }
     }
 
-    val emptyMetrics = remember(weekStart, weekEnd) {
-        WeeklySummaryMetrics(
-            weekStart = weekStart,
-            weekEnd = weekEnd,
-            totalFocusSeconds = 0L,
-            prevWeekFocusSeconds = 0L,
-            deltaFromPrevWeekSeconds = 0L,
-            studyDays = 0,
-            subjectStats = emptyList(),
-            timeSlotStats = StudyTimeBucket.entries.map { WeeklyTimeSlotStat(it, 0L, 0) },
-            peakTimeSlot = null,
-            todosDone = 0,
-            todosTotal = 0,
-            todoCompletionPercent = 0,
-            weekDailyReviews = emptyList(),
-            reviewDays = 0,
-            stampCounts = emptyMap(),
-            weekPhotoPaths = emptyList(),
-            blockersAddedInWeek = 0,
-            blockersResolvedInWeek = 0,
-            unresolvedBlockers = emptyList(),
-        )
+    val initialMetrics = remember {
+        if (allSessions.size + allTodos.size <= 800) {
+            computeWeeklyMetrics(
+                weekStart = weekStart,
+                weekEnd = weekEnd,
+                allSessions = allSessions,
+                allTodos = allTodos,
+                allPhotos = allPhotos,
+                allDailyReviews = allDailyReviews,
+                allStuckPoints = allStuckPoints,
+                allSubjectsMap = allSubjectsMap,
+            )
+        } else {
+            WeeklySummaryMetrics(
+                weekStart = weekStart,
+                weekEnd = weekEnd,
+                totalFocusSeconds = 0L,
+                prevWeekFocusSeconds = 0L,
+                deltaFromPrevWeekSeconds = 0L,
+                studyDays = 0,
+                subjectStats = emptyList(),
+                timeSlotStats = StudyTimeBucket.entries.map { WeeklyTimeSlotStat(it, 0L, 0) },
+                peakTimeSlot = null,
+                todosDone = 0,
+                todosTotal = 0,
+                todoCompletionPercent = 0,
+                weekDailyReviews = emptyList(),
+                reviewDays = 0,
+                stampCounts = emptyMap(),
+                weekPhotoPaths = emptyList(),
+                blockersAddedInWeek = 0,
+                blockersResolvedInWeek = 0,
+                unresolvedBlockers = emptyList(),
+            )
+        }
     }
 
-    // 重型周数据聚合移至 Dispatchers.Default，切入周复盘与翻周不阻塞主线程
+    // 首帧零闪现 + 后续周数据聚合移至 Dispatchers.Default，翻周与切入不阻塞主线程
     val metrics by produceState(
-        initialValue = emptyMetrics,
+        initialValue = initialMetrics,
         key1 = Triple(weekStart, weekEnd, allSessions),
         key2 = Triple(allTodos, allPhotos, allDailyReviews),
         key3 = Pair(allStuckPoints, allSubjectsMap),

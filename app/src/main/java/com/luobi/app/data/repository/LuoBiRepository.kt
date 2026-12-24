@@ -206,7 +206,9 @@ class LuoBiRepository(
     }
 
     suspend fun setVaultAutoLockSeconds(seconds: Int) {
-        dataStore.edit { it[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] = seconds.coerceAtLeast(0) }
+        val safe = seconds.coerceAtLeast(0)
+        vaultManager.updateAutoLockSeconds(safe)
+        dataStore.edit { it[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] = safe }
     }
 
     // --- Private Vault Management ---

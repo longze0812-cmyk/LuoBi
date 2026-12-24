@@ -157,6 +157,13 @@ private fun buildAnalyticsBundle(
         }
     }
 
+    val stageByDay = stageFilteredSessions.groupBy { it.dateEpochDay }
+    val rangeByDay = if (selectedRange == AnalyticsRange.ALL) {
+        stageByDay
+    } else {
+        rangeSessions.groupBy { it.dateEpochDay }
+    }
+
     val stackedColumns = when (selectedRange) {
         AnalyticsRange.DAY -> emptyList()
 
@@ -164,7 +171,7 @@ private fun buildAnalyticsBundle(
             val weekLabels = listOf("一", "二", "三", "四", "五", "六", "日")
             (0..6).map { offset ->
                 val d = rangeStart.plusDays(offset.toLong())
-                val dayList = rangeSessions.filter { it.dateEpochDay == d.toEpochDay() }
+                val dayList = rangeByDay[d.toEpochDay()].orEmpty()
                 StackedBarColumn(
                     key = d.toString(),
                     label = weekLabels[offset],
@@ -182,7 +189,11 @@ private fun buildAnalyticsBundle(
                 val bucketEnd = minOf(cursor.plusDays(6), rangeEnd)
                 val sE = cursor.toEpochDay()
                 val eE = bucketEnd.toEpochDay()
-                val list = rangeSessions.filter { it.dateEpochDay in sE..eE }
+                val list = buildList {
+                    for (ep in sE..eE) {
+                        rangeByDay[ep]?.let { addAll(it) }
+                    }
+                }
                 cols += StackedBarColumn(
                     key = "$sE-$eE",
                     label = "第${weekNo}段",
@@ -200,8 +211,12 @@ private fun buildAnalyticsBundle(
             (5 downTo 0).map { weeksBack ->
                 val wStart = thisMonday.minusWeeks(weeksBack.toLong())
                 val wEnd = wStart.plusDays(6)
-                val list = stageFilteredSessions.filter {
-                    it.dateEpochDay in wStart.toEpochDay()..wEnd.toEpochDay()
+                val sE = wStart.toEpochDay()
+                val eE = wEnd.toEpochDay()
+                val list = buildList {
+                    for (ep in sE..eE) {
+                        stageByDay[ep]?.let { addAll(it) }
+                    }
                 }
                 StackedBarColumn(
                     key = wStart.toString(),
@@ -213,8 +228,7 @@ private fun buildAnalyticsBundle(
         }
     }
 
-    val byDay = stageFilteredSessions.groupBy { it.dateEpochDay }
-        .mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
+    val byDay = stageByDay.mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
     val points7Days = (6 downTo 0).map { daysAgo ->
         val d = today.minusDays(daysAgo.toLong())
         DailyTrendPoint(d, byDay[d.toEpochDay()] ?: 0L)
@@ -296,10 +310,25 @@ fun AnalyticsScreen(
         }
     }
 
-    // 2. 重型分科/堆叠/折线聚合放到 Dispatchers.Default，切页与切筛选绝不卡主线程
+    // 2. 首帧零闪现 + 重型分科/堆叠/折线聚合放到 Dispatchers.Default（含 allSubjectsMap 依赖，改科目名/颜色即时同步）
+    val initialBundle = remember {
+        if (allSessions.size <= 600) {
+            buildAnalyticsBundle(
+                allSessions = allSessions,
+                allSubjectsMap = allSubjectsMap,
+                selectedGroupId = selectedGroupId,
+                selectedRange = selectedRange,
+                rangeStart = rangeStart,
+                rangeEnd = rangeEnd,
+                today = today,
+            )
+        } else {
+            AnalyticsComputedBundle()
+        }
+    }
     val computedBundle by produceState(
-        initialValue = AnalyticsComputedBundle(),
-        key1 = allSessions,
+        initialValue = initialBundle,
+        key1 = Pair(allSessions, allSubjectsMap),
         key2 = selectedGroupId,
         key3 = Triple(selectedRange, rangeStart, rangeEnd),
     ) {

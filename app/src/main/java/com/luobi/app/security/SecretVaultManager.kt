@@ -241,8 +241,15 @@ class SecretVaultManager {
     private var cachedMasterKey: ByteArray? = null
     private var backgroundedElapsedMs: Long? = null
 
+    @Volatile
+    private var autoLockSeconds: Int = 180
+
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
+
+    fun updateAutoLockSeconds(seconds: Int) {
+        autoLockSeconds = seconds.coerceAtLeast(0)
+    }
 
     fun isCurrentlyUnlocked(): Boolean = synchronized(lockObj) { cachedMasterKey != null }
 
@@ -338,14 +345,24 @@ class SecretVaultManager {
     }
 
     fun onAppBackgrounded() {
-        synchronized(lockObj) {
-            if (cachedMasterKey != null) {
+        val lockImmediately = synchronized(lockObj) {
+            if (cachedMasterKey == null) {
+                false
+            } else if (autoLockSeconds <= 0) {
+                true
+            } else {
                 backgroundedElapsedMs = SystemClock.elapsedRealtime()
+                false
             }
+        }
+        if (lockImmediately) {
+            // 「立即上锁」在离开前台瞬间即刻清零内存密钥，回前台绝无明文闪现
+            lock()
         }
     }
 
-    fun onAppForegrounded(autoLockSeconds: Int) {
+    fun onAppForegrounded(overrideAutoLockSeconds: Int? = null) {
+        val limitSeconds = (overrideAutoLockSeconds ?: autoLockSeconds).coerceAtLeast(0)
         val shouldLock = synchronized(lockObj) {
             if (cachedMasterKey == null) {
                 backgroundedElapsedMs = null
@@ -357,7 +374,7 @@ class SecretVaultManager {
                     false
                 } else {
                     val elapsedMs = (SystemClock.elapsedRealtime() - bg).coerceAtLeast(0L)
-                    autoLockSeconds <= 0 || elapsedMs >= autoLockSeconds * 1000L
+                    limitSeconds <= 0 || elapsedMs >= limitSeconds * 1000L
                 }
             }
         }

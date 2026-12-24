@@ -1,5 +1,6 @@
 package com.luobi.app.ui.resources
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -144,6 +145,7 @@ fun ResourcesScreen(
     allSubjectsMap: Map<Long, SubjectEntity>,
     hasVaultPassphrase: Boolean,
     isVaultUnlocked: Boolean,
+    isTabActive: Boolean = true,
     hapticsEnabled: Boolean,
     externalToastMessage: String?,
     onConsumeExternalToast: () -> Unit,
@@ -179,14 +181,22 @@ fun ResourcesScreen(
     var deletingFolder by remember { mutableStateOf<ResourceFolderEntity?>(null) }
     var deletingItem by remember { mutableStateOf<ResourceItemEntity?>(null) }
 
-    if (externalToastMessage != null) {
-        LaunchedEffect(externalToastMessage) {
+    if (externalToastMessage != null && isTabActive) {
+        LaunchedEffect(externalToastMessage, isTabActive) {
             snackbarHostState.showSnackbar(externalToastMessage)
             onConsumeExternalToast()
         }
     }
 
     val folderMap = remember(folders) { folders.associateBy { it.id } }
+
+    // 子文件夹或搜索态按系统返回键：先退出搜索或返回上一级文件夹，而不是直接退出整个 App
+    BackHandler(enabled = isTabActive && (searchQuery.isNotEmpty() || currentFolderId != null)) {
+        when {
+            searchQuery.isNotEmpty() -> searchQuery = ""
+            currentFolderId != null -> currentFolderId = folderMap[currentFolderId]?.parentId
+        }
+    }
 
     // 面包屑路径（根 -> ... -> 当前文件夹）
     val breadcrumbs = remember(currentFolderId, folderMap) {

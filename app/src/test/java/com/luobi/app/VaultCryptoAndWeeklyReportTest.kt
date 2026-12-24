@@ -5,11 +5,13 @@ import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.security.SecretAccountPayload
+import com.luobi.app.security.SecretVaultManager
 import com.luobi.app.security.VaultCrypto
 import com.luobi.app.ui.calendar.buildWeeklyPlainTextReport
 import com.luobi.app.ui.calendar.computeWeeklyMetrics
 import com.luobi.app.ui.resources.evaluatePassphraseStrength
 import com.luobi.app.ui.resources.sanitizeResourcePreviewSnippet
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -132,5 +134,18 @@ class VaultCryptoAndWeeklyReportTest {
         val (goodHint, goodStrong) = evaluatePassphraseStrength("luobi2026")
         assertTrue(goodStrong)
         assertTrue(goodHint.contains("稳妥"))
+    }
+
+    @Test
+    fun immediateAutoLockWipesVaultKeySynchronouslyOnBackground() = runBlocking {
+        val vault = SecretVaultManager()
+        vault.setupPassphrase("luobi2026")
+        assertTrue(vault.isCurrentlyUnlocked())
+
+        vault.updateAutoLockSeconds(0)
+        vault.onAppBackgrounded()
+        assertFalse("autoLockSeconds=0 must wipe memory key immediately on background", vault.isCurrentlyUnlocked())
+        assertFalse(vault.isUnlocked.value)
+        assertNull(vault.encrypt("should_fail_when_locked"))
     }
 }

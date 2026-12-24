@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -126,10 +126,11 @@ fun <T> LuoBiKeepAliveTabHost(
     modifier: Modifier = Modifier,
     content: @Composable (T) -> Unit,
 ) {
-    val visited = remember { mutableStateListOf(current) }
-    if (current !in visited) {
-        visited.add(current)
-    }
+    // 使用普通 LinkedHashSet（非 SnapshotState），避免在组合期间写入状态触发二次重组；
+    // current 变化本身即驱动组合更新，配合 key(tab) 稳固每个页面的状态标识。
+    val visited = remember { LinkedHashSet<T>() }
+    visited.add(current)
+    val orderedTabs = visited.toList()
 
     val reduceMotion = LocalReduceMotion.current
     val activeAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
@@ -148,19 +149,21 @@ fun <T> LuoBiKeepAliveTabHost(
         }
     }
 
-    val activeIndex = visited.indexOf(current).coerceAtLeast(0)
+    val activeIndex = orderedTabs.indexOf(current).coerceAtLeast(0)
 
     Layout(
         modifier = modifier,
         content = {
-            visited.forEach { tab ->
-                val isCurrent = tab == current
-                Box(
-                    modifier = Modifier.graphicsLayer {
-                        alpha = if (isCurrent) activeAlpha.value else 0f
-                    },
-                ) {
-                    content(tab)
+            orderedTabs.forEach { tab ->
+                key(tab) {
+                    val isCurrent = tab == current
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            alpha = if (isCurrent) activeAlpha.value else 0f
+                        },
+                    ) {
+                        content(tab)
+                    }
                 }
             }
         },

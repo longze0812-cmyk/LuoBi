@@ -25,6 +25,7 @@ import com.luobi.app.data.local.SubjectGroupEntity
 import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.data.local.WeeklyReviewEntity
 import com.luobi.app.data.local.luobiDataStore
+import com.luobi.app.reminder.EveningReviewReminderScheduler
 import com.luobi.app.security.LocalBiometricKeyWrapper
 import com.luobi.app.security.SecretVaultManager
 import kotlinx.coroutines.Dispatchers
@@ -469,14 +470,22 @@ class BackupRestoreManager(
 
             // Restore DataStore preferences (including cross-device vault salt & verifier)
             var restoredHasVault = false
+            var restoredEveningEnabled = false
+            var restoredEveningHour = 22
+            var restoredEveningMinute = 0
+            var restoredAutoLockSeconds = 180
             val pObj = prefsJsonText?.let { JSONObject(it) }
             context.luobiDataStore.edit { prefs ->
                 prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED)
                 prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
                 if (pObj != null) {
-                    prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] = pObj.optBoolean("eveningReviewEnabled", false)
-                    prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] = pObj.optInt("eveningReviewHour", 22)
-                    prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] = pObj.optInt("eveningReviewMinute", 0)
+                    restoredEveningEnabled = pObj.optBoolean("eveningReviewEnabled", false)
+                    restoredEveningHour = pObj.optInt("eveningReviewHour", 22).coerceIn(0, 23)
+                    restoredEveningMinute = pObj.optInt("eveningReviewMinute", 0).coerceIn(0, 59)
+                    restoredAutoLockSeconds = pObj.optInt("vaultAutoLockSeconds", 180).coerceAtLeast(0)
+                    prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] = restoredEveningEnabled
+                    prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] = restoredEveningHour
+                    prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] = restoredEveningMinute
                     prefs[LuoBiPrefKeys.HAPTICS_ENABLED] = pObj.optBoolean("hapticsEnabled", true)
                     prefs[LuoBiPrefKeys.BACKUP_REMINDER_ENABLED] = pObj.optBoolean("backupReminderEnabled", true)
                     prefs[LuoBiPrefKeys.LAST_REVIEW_TEMPLATE] = pObj.optString("lastReviewTemplate", "general")
@@ -489,7 +498,7 @@ class BackupRestoreManager(
                     prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] = pObj.optLong("firstThingDoneEpochDay", -1L)
                     prefs[LuoBiPrefKeys.GOAL_MOTTO] = pObj.optString("goalMotto", "静水流深，一日一进")
                     prefs[LuoBiPrefKeys.NOTIFICATION_GUIDE_DISMISSED] = pObj.optBoolean("notificationGuideDismissed", false)
-                    prefs[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] = pObj.optInt("vaultAutoLockSeconds", 180)
+                    prefs[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] = restoredAutoLockSeconds
                     val salt = pObj.optString("vaultSaltB64", "")
                     val verifier = pObj.optString("vaultVerifierB64", "")
                     if (salt.isNotBlank() && verifier.isNotBlank()) {
@@ -504,6 +513,15 @@ class BackupRestoreManager(
                 prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
                 prefs[LuoBiPrefKeys.LAST_BACKUP_MILLIS] = inspect.exportedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
             }
+
+            // 同步恢复后的自动上锁时长与晚间复盘本地定时提醒，确保换机还原后闹钟立刻生效
+            vaultManager.updateAutoLockSeconds(restoredAutoLockSeconds)
+            EveningReviewReminderScheduler.schedule(
+                context = context,
+                enabled = restoredEveningEnabled,
+                hour = restoredEveningHour,
+                minute = restoredEveningMinute,
+            )
 
             Result.success(
                 RestoreSummary(

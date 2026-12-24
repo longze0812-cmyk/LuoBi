@@ -85,6 +85,7 @@ import java.time.temporal.ChronoUnit
 
 @Composable
 fun TodayScreen(
+    today: LocalDate = LocalDate.now(),
     primaryGoal: GoalEntity?,
     goalMotto: String,
     activeSubjects: List<SubjectEntity>,
@@ -121,7 +122,6 @@ fun TodayScreen(
         ?: activeSubjects.firstOrNull()
 
     val scrollState = rememberScrollState()
-    val today = remember { LocalDate.now() }
     val todayDateText = remember(today) { formatChineseDate(today) }
     val todayFocusedMinutes = (todayTotalSeconds / 60L).toInt()
     val isFirstInstallEmpty = activeSubjects.isEmpty() && !hasAnyHistoricalData

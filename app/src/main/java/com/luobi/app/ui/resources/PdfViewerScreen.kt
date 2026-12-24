@@ -82,9 +82,9 @@ import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.tabular
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -166,18 +166,21 @@ fun PdfViewerScreen(
         onDispose {
             isRendererClosed.set(true)
             bitmapCache.evictAll()
-            runBlocking {
+            val closingRenderer = renderer
+            val closingPfd = pfd
+            renderer = null
+            pfd = null
+            // 在 IO 线程持锁释放，避免大图渲染期间用户点返回时阻塞主线程
+            CoroutineScope(Dispatchers.IO).launch {
                 renderMutex.withLock {
                     try {
-                        renderer?.close()
+                        closingRenderer?.close()
                     } catch (_: Exception) {
                     }
                     try {
-                        pfd?.close()
+                        closingPfd?.close()
                     } catch (_: Exception) {
                     }
-                    renderer = null
-                    pfd = null
                 }
             }
         }

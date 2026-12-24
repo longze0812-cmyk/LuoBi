@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -98,7 +97,6 @@ fun VaultSetupPassphraseSheet(
     onSetupPassphrase: suspend (String) -> Boolean,
     onSetupSuccess: () -> Unit,
 ) {
-    SecureScreenEffect(enabled = secureWindow)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
@@ -110,6 +108,9 @@ fun VaultSetupPassphraseSheet(
     var isWorking by remember { mutableStateOf(false) }
     val (strengthHint, isStrongPass) = remember(passphrase) { evaluatePassphraseStrength(passphrase) }
 
+    // 空白引导提示页可正常预览；一旦用户开始输入真实主口令即自动开启 FLAG_SECURE 防截屏防偷窥
+    SecureScreenEffect(enabled = secureWindow || passphrase.isNotEmpty() || confirmPassphrase.isNotEmpty())
+
     ModalBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
@@ -120,7 +121,6 @@ fun VaultSetupPassphraseSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())

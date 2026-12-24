@@ -64,6 +64,7 @@ import com.luobi.app.data.repository.LuoBiRepository
 import com.luobi.app.security.SecretAccountPayload
 import com.luobi.app.security.SecretVaultManager
 import com.luobi.app.timer.FocusTimerController
+import com.luobi.app.timer.FocusTimerUiState
 import com.luobi.app.ui.analytics.AnalyticsScreen
 import com.luobi.app.ui.calendar.AllTodosScreen
 import com.luobi.app.ui.calendar.CalendarHubScreen
@@ -137,6 +138,7 @@ class MainActivity : FragmentActivity() {
 
     private var openTimerSignal by mutableStateOf(0)
     private var openDailyReviewSignal by mutableStateOf(0)
+    private var currentDate by mutableStateOf(LocalDate.now())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -160,6 +162,7 @@ class MainActivity : FragmentActivity() {
                     timerController = app.timerController,
                     vaultManager = app.vaultManager,
                     backupRestoreManager = app.backupRestoreManager,
+                    today = currentDate,
                     openTimerSignal = openTimerSignal,
                     openDailyReviewSignal = openDailyReviewSignal,
                 )
@@ -176,14 +179,20 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         val app = application as? LuoBiApplication ?: return
+        // 同步校验后台自动上锁（使用内存缓存时长），彻底杜绝回前台异步读取期间的密文闪现
+        app.vaultManager.onAppForegrounded()
         lifecycleScope.launch {
             val prefs = app.repository.preferencesFlow.first()
-            app.vaultManager.onAppForegrounded(prefs.vaultAutoLockSeconds)
+            app.vaultManager.updateAutoLockSeconds(prefs.vaultAutoLockSeconds)
         }
     }
 
     override fun onResume() {
         super.onResume()
+        val nowDate = LocalDate.now()
+        if (currentDate != nowDate) {
+            currentDate = nowDate
+        }
         (application as? LuoBiApplication)?.timerController?.refreshNow()
     }
 
@@ -216,12 +225,12 @@ fun LuoBiAppRoot(
     timerController: FocusTimerController,
     vaultManager: SecretVaultManager,
     backupRestoreManager: BackupRestoreManager,
+    today: LocalDate,
     openTimerSignal: Int,
     openDailyReviewSignal: Int,
 ) {
     val scope = rememberCoroutineScope()
     val reduceMotion = rememberReduceMotion()
-    val today = remember { LocalDate.now() }
 
     var currentDestination by remember { mutableStateOf(LuoBiDestination.TODAY) }
     var overlayScreen by remember { mutableStateOf(OverlayScreen.NONE) }
@@ -408,6 +417,11 @@ fun LuoBiAppRoot(
         allWeeklyReviews.isNotEmpty() ||
         allResourceFolders.isNotEmpty() ||
         allResourceItems.isNotEmpty()
+
+    // 实时同步用户设置的自动上锁时长到内存，保证 onStop / onStart 同步立即生效
+    LaunchedEffect(prefs.vaultAutoLockSeconds) {
+        vaultManager.updateAutoLockSeconds(prefs.vaultAutoLockSeconds)
+    }
 
     // 切后台超时自动重锁时，立刻关闭已打开的账号密码详情抽屉
     LaunchedEffect(isVaultUnlocked) {
@@ -738,8 +752,15 @@ fun LuoBiAppRoot(
                             ) { destination ->
                                 when (destination) {
                                     LuoBiDestination.TODAY -> {
-                                        val timerState by timerController.uiState.collectAsState()
+                                        // 仅在「今日」页当前可见时订阅计时状态，切到其他标签页时隐藏的今日页 0 重组开销
+                                        val isTodayVisible = currentDestination == LuoBiDestination.TODAY
+                                        val timerState = if (isTodayVisible) {
+                                            timerController.uiState.collectAsState().value
+                                        } else {
+                                            FocusTimerUiState()
+                                        }
                                         TodayScreen(
+                                            today = today,
                                             primaryGoal = primaryGoal,
                                             goalMotto = prefs.goalMotto,
                                             activeSubjects = activeSubjects,
@@ -925,6 +946,11 @@ fun LuoBiAppRoot(
                                         allSubjectsMap = allSubjectsMap,
                                         hasVaultPassphrase = prefs.hasVaultPassphrase,
                                         isVaultUnlocked = isVaultUnlocked,
+                                        isTabActive = currentDestination == LuoBiDestination.RESOURCES &&
+                                            overlayScreen == OverlayScreen.NONE &&
+                                            noteViewerRequest == null &&
+                                            pdfViewerItem == null &&
+                                            wordViewerItem == null,
                                         hapticsEnabled = prefs.hapticsEnabled,
                                         externalToastMessage = resourcesToast,
                                         onConsumeExternalToast = { resourcesToast = null },

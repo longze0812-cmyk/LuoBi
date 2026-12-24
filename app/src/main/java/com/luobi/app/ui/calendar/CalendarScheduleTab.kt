@@ -154,39 +154,56 @@ fun CalendarScheduleTab(
         allPhotos.filter { it.todoId != null }.groupBy { it.todoId!! }
     }
 
-    // 汇总每天状态微标（放到 Dispatchers.Default 避免首次进入日历卡住主线程）
+    fun buildDaySignalsMap(
+        sessions: List<StudySessionEntity>,
+        todos: List<TodoEntity>,
+        photoMap: Map<Long, List<PhotoAttachmentEntity>>,
+        reviews: List<DailyReviewEntity>,
+    ): Map<Long, DayCellSignals> {
+        val map = HashMap<Long, DayCellSignals>()
+        sessions.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
+            val mins = list.sumOf { it.durationSeconds } / 60L
+            if (mins > 0L) {
+                map[epoch] = (map[epoch] ?: DayCellSignals()).copy(focusMinutes = mins)
+            }
+        }
+        todos.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
+            val undone = list.any { !it.isDone }
+            val hasPhoto = list.any { photoMap[it.id].orEmpty().isNotEmpty() }
+            if (undone || hasPhoto) {
+                val cur = map[epoch] ?: DayCellSignals()
+                map[epoch] = cur.copy(
+                    hasUndoneTodo = cur.hasUndoneTodo || undone,
+                    hasPhoto = cur.hasPhoto || hasPhoto,
+                )
+            }
+        }
+        reviews.forEach { rev ->
+            if (!rev.stamp.isNullOrBlank()) {
+                val cur = map[rev.dateEpochDay] ?: DayCellSignals()
+                map[rev.dateEpochDay] = cur.copy(hasReviewStamp = true)
+            }
+        }
+        return map
+    }
+
+    val initialSignals = remember {
+        if (allSessions.size + allTodos.size <= 800) {
+            buildDaySignalsMap(allSessions, allTodos, photosByTodoId, allDailyReviews)
+        } else {
+            emptyMap()
+        }
+    }
+
+    // 首帧微标零闪现 + 后续变更放到 Dispatchers.Default 避免阻塞主线程
     val signalsByDay by produceState<Map<Long, DayCellSignals>>(
-        initialValue = emptyMap(),
+        initialValue = initialSignals,
         key1 = allSessions,
         key2 = allTodos,
         key3 = Pair(photosByTodoId, allDailyReviews),
     ) {
         value = withContext(Dispatchers.Default) {
-            val map = HashMap<Long, DayCellSignals>()
-            allSessions.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
-                val mins = list.sumOf { it.durationSeconds } / 60L
-                if (mins > 0L) {
-                    map[epoch] = (map[epoch] ?: DayCellSignals()).copy(focusMinutes = mins)
-                }
-            }
-            allTodos.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
-                val undone = list.any { !it.isDone }
-                val hasPhoto = list.any { photosByTodoId[it.id].orEmpty().isNotEmpty() }
-                if (undone || hasPhoto) {
-                    val cur = map[epoch] ?: DayCellSignals()
-                    map[epoch] = cur.copy(
-                        hasUndoneTodo = cur.hasUndoneTodo || undone,
-                        hasPhoto = cur.hasPhoto || hasPhoto,
-                    )
-                }
-            }
-            allDailyReviews.forEach { rev ->
-                if (!rev.stamp.isNullOrBlank()) {
-                    val cur = map[rev.dateEpochDay] ?: DayCellSignals()
-                    map[rev.dateEpochDay] = cur.copy(hasReviewStamp = true)
-                }
-            }
-            map
+            buildDaySignalsMap(allSessions, allTodos, photosByTodoId, allDailyReviews)
         }
     }
 
