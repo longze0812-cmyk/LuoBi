@@ -750,18 +750,61 @@ class LuoBiRepository(
         dateOverride: LocalDate? = null,
     ): Long {
         val zone = ZoneId.systemDefault()
-        val date = dateOverride ?: java.time.Instant.ofEpochMilli(startTimeMillis).atZone(zone).toLocalDate()
-        return sessionDao.insertSession(
-            StudySessionEntity(
-                subjectId = subjectId,
-                dateEpochDay = date.toEpochDay(),
-                startTimeMillis = startTimeMillis,
-                endTimeMillis = endTimeMillis,
-                durationSeconds = durationSeconds.coerceAtLeast(1L),
-                note = note.trim(),
-                isManualEntry = isManualEntry,
-            ),
+        val cleanNote = note.trim()
+        val safeDuration = durationSeconds.coerceAtLeast(1L)
+        if (dateOverride != null) {
+            return sessionDao.insertSession(
+                StudySessionEntity(
+                    subjectId = subjectId,
+                    dateEpochDay = dateOverride.toEpochDay(),
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                    durationSeconds = safeDuration,
+                    note = cleanNote,
+                    isManualEntry = isManualEntry,
+                ),
+            )
+        }
+
+        // 实时专注跨午夜（如 23:40 -> 00:15）自动按 00:00 拆分归入对应两天，保证打卡连续天数与每日统计精准
+        val segments = splitStudySessionAcrossMidnight(
+            startTimeMillis = startTimeMillis,
+            endTimeMillis = endTimeMillis,
+            durationSeconds = safeDuration,
+            zone = zone,
         )
+        if (segments.size == 1) {
+            val seg = segments.first()
+            return sessionDao.insertSession(
+                StudySessionEntity(
+                    subjectId = subjectId,
+                    dateEpochDay = seg.date.toEpochDay(),
+                    startTimeMillis = seg.startTimeMillis,
+                    endTimeMillis = seg.endTimeMillis,
+                    durationSeconds = seg.durationSeconds,
+                    note = cleanNote,
+                    isManualEntry = isManualEntry,
+                ),
+            )
+        }
+
+        var lastId = 0L
+        database.withTransaction {
+            segments.forEach { seg ->
+                lastId = sessionDao.insertSession(
+                    StudySessionEntity(
+                        subjectId = subjectId,
+                        dateEpochDay = seg.date.toEpochDay(),
+                        startTimeMillis = seg.startTimeMillis,
+                        endTimeMillis = seg.endTimeMillis,
+                        durationSeconds = seg.durationSeconds,
+                        note = cleanNote,
+                        isManualEntry = isManualEntry,
+                    ),
+                )
+            }
+        }
+        return lastId
     }
 
     suspend fun recordManualStudySession(
@@ -1909,6 +1952,7 @@ class LuoBiRepository(
     suspend fun clearAllData() {
         vaultManager.lock()
         LocalBiometricKeyWrapper.clearWrapKey()
+        EveningReviewReminderScheduler.schedule(context, enabled = false, hour = 22, minute = 0)
         database.withTransaction {
             sessionDao.deleteAllSessions()
             subjectDao.deleteAllSubjects()
@@ -1930,6 +1974,7 @@ class LuoBiRepository(
             prefs.remove(LuoBiPrefKeys.SELECTED_SUBJECT_ID)
             prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] = -1L
             prefs[LuoBiPrefKeys.DEMO_DATA_LOADED] = false
+            prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] = false
             prefs.remove(LuoBiPrefKeys.VAULT_SALT_B64)
             prefs.remove(LuoBiPrefKeys.VAULT_VERIFIER_B64)
             prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
@@ -1937,7 +1982,70 @@ class LuoBiRepository(
         }
     }
 
+    data class SessionDaySegment(
+        val date: LocalDate,
+        val startTimeMillis: Long,
+        val endTimeMillis: Long,
+        val durationSeconds: Long,
+    )
+
     companion object {
+        /**
+         * 将可能跨午夜 00:00 的学习时段按自然日边界拆分，同时按墙上时钟占比分配实际专注秒数
+         * （兼顾中途暂停场景，确保各段秒数之和严格等于 durationSeconds）。
+         */
+        fun splitStudySessionAcrossMidnight(
+            startTimeMillis: Long,
+            endTimeMillis: Long,
+            durationSeconds: Long,
+            zone: ZoneId = ZoneId.systemDefault(),
+        ): List<SessionDaySegment> {
+            val safeDur = durationSeconds.coerceAtLeast(1L)
+            val effectiveEnd = maxOf(endTimeMillis, startTimeMillis + safeDur * 1000L)
+            val startDate = java.time.Instant.ofEpochMilli(startTimeMillis).atZone(zone).toLocalDate()
+            val endDate = java.time.Instant.ofEpochMilli(effectiveEnd).atZone(zone).toLocalDate()
+            if (!endDate.isAfter(startDate)) {
+                return listOf(SessionDaySegment(startDate, startTimeMillis, effectiveEnd, safeDur))
+            }
+
+            // 按自然日切分墙上时间窗口（最多拆 3 天防止异常系统时钟跳转）
+            val windows = mutableListOf<Triple<LocalDate, Long, Long>>()
+            var cursorDate = startDate
+            var cursorStart = startTimeMillis
+            var guard = 0
+            while (cursorStart < effectiveEnd && guard < 3) {
+                val nextMidnight = cursorDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                val segEnd = minOf(effectiveEnd, nextMidnight)
+                if (segEnd > cursorStart) {
+                    windows += Triple(cursorDate, cursorStart, segEnd)
+                }
+                cursorStart = segEnd
+                cursorDate = cursorDate.plusDays(1)
+                guard++
+            }
+            if (windows.size <= 1) {
+                return listOf(SessionDaySegment(startDate, startTimeMillis, effectiveEnd, safeDur))
+            }
+
+            val totalWallMs = windows.sumOf { it.third - it.second }.coerceAtLeast(1L)
+            var remainingSec = safeDur
+            return windows.mapIndexedNotNull { idx, (d, s, e) ->
+                val segSec = if (idx == windows.lastIndex) {
+                    remainingSec
+                } else {
+                    val share = ((e - s).toDouble() / totalWallMs.toDouble() * safeDur.toDouble()).toLong()
+                    share.coerceIn(1L, (remainingSec - 1L).coerceAtLeast(1L))
+                }
+                if (segSec <= 0L) null
+                else {
+                    remainingSec -= segSec
+                    SessionDaySegment(d, s, e, segSec)
+                }
+            }.ifEmpty {
+                listOf(SessionDaySegment(startDate, startTimeMillis, effectiveEnd, safeDur))
+            }
+        }
+
         fun calculateStreakDays(
             sessions: List<StudySessionEntity>,
             today: LocalDate = LocalDate.now(),

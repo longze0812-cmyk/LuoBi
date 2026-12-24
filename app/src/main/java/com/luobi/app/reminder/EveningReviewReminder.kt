@@ -134,3 +134,28 @@ class EveningReviewReminderReceiver : BroadcastReceiver() {
         }
     }
 }
+
+/**
+ * 手机重启或应用覆盖更新后，自动向系统重新登记已开启的「晚间复盘轻提醒」，
+ * 防止重启后定时提醒失效。
+ */
+class EveningReminderBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val prefs = context.luobiDataStore.data.first()
+                val enabled = prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false
+                if (enabled) {
+                    val hour = prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22
+                    val minute = prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0
+                    EveningReviewReminderScheduler.schedule(context, true, hour, minute)
+                }
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}

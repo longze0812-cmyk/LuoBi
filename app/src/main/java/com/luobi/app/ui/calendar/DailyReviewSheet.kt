@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.TodoEntity
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.components.formatDurationCompact
 import com.luobi.app.ui.components.formatShortChineseDate
 import com.luobi.app.ui.motion.LuoBiMotion
@@ -98,7 +99,7 @@ fun DailyReviewBottomSheet(
     val scope = rememberCoroutineScope()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val reduceMotion = rememberReduceMotion()
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
 
     val defaultStamp = remember(existing?.stamp) {
         val s = existing?.stamp

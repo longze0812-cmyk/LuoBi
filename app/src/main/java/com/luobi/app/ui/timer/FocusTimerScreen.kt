@@ -97,6 +97,7 @@ import com.luobi.app.ui.resources.FocusResourcesDrawerSheet
 import com.luobi.app.timer.FocusTimerUiState
 import com.luobi.app.timer.TimerMode
 import com.luobi.app.timer.TimerStatus
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.components.formatDurationCompact
 import com.luobi.app.ui.components.formatDurationHuman
 import com.luobi.app.ui.components.formatShortChineseDate
@@ -173,7 +174,7 @@ fun FocusTimerScreen(
     val subjectColor = currentSubject?.colorId?.let { subjectColorOptionOf(it).color }
         ?: LuoBiColors.AccentPine
 
-    val todayEpoch = remember { LocalDate.now().toEpochDay() }
+    val todayEpoch = LocalTodayDate.current.toEpochDay()
     val todaySubjectSeconds = remember(recentSessions, currentSubject?.id, todayEpoch) {
         if (currentSubject == null) 0L
         else recentSessions

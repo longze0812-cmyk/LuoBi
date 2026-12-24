@@ -4,6 +4,7 @@ import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.TodoEntity
+import com.luobi.app.data.repository.LuoBiRepository
 import com.luobi.app.security.SecretAccountPayload
 import com.luobi.app.security.SecretVaultManager
 import com.luobi.app.security.VaultCrypto
@@ -147,5 +148,27 @@ class VaultCryptoAndWeeklyReportTest {
         assertFalse("autoLockSeconds=0 must wipe memory key immediately on background", vault.isCurrentlyUnlocked())
         assertFalse(vault.isUnlocked.value)
         assertNull(vault.encrypt("should_fail_when_locked"))
+    }
+
+    @Test
+    fun liveStudySessionCrossingMidnightSplitsCleanlyAcrossBothDays() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val day1 = LocalDate.of(2026, 12, 24)
+        val day2 = LocalDate.of(2026, 12, 25)
+        val startMs = day1.atTime(23, 40).atZone(zone).toInstant().toEpochMilli()
+        val endMs = day2.atTime(0, 15).atZone(zone).toInstant().toEpochMilli()
+
+        val segments = LuoBiRepository.splitStudySessionAcrossMidnight(
+            startTimeMillis = startMs,
+            endTimeMillis = endMs,
+            durationSeconds = 35L * 60L,
+            zone = zone,
+        )
+        assertEquals(2, segments.size)
+        assertEquals(day1, segments[0].date)
+        assertEquals(20L * 60L, segments[0].durationSeconds)
+        assertEquals(day2, segments[1].date)
+        assertEquals(15L * 60L, segments[1].durationSeconds)
+        assertEquals(35L * 60L, segments.sumOf { it.durationSeconds })
     }
 }

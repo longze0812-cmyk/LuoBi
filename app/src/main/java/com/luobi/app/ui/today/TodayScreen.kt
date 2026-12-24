@@ -467,7 +467,9 @@ fun TodayScreen(
                             text = "今日暂无更多重点待办，点此记下最要紧的 1–3 件事",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LuoBiColors.InkMuted,
+                            modifier = Modifier.weight(1f),
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = null,

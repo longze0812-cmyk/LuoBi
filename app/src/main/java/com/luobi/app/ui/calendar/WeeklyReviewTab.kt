@@ -70,6 +70,7 @@ import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.data.local.WeeklyReviewEntity
 import com.luobi.app.ui.components.EmptyIllustrationKind
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.components.LuoBiEmptyIllustration
 import com.luobi.app.ui.components.computeLargestRemainderPercents
 import com.luobi.app.ui.components.formatDurationCompact
@@ -151,7 +152,7 @@ fun WeeklyReviewTab(
 ) {
     val context = LocalContext.current
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
     val thisMonday = remember(today) { today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
 
     var weekOffset by remember { mutableIntStateOf(0) } // 0 = 本周，-1 = 上周

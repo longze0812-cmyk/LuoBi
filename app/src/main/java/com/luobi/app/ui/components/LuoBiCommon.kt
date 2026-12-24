@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -30,6 +31,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+/**
+ * 全局「当前日期」状态（由 MainActivity 在 onResume 时同步刷新），
+ * 确保熬夜学习跨过午夜 00:00 后，今日/日历/周复盘/分析/全部待办等全部页面自动翻篇。
+ */
+val LocalTodayDate = staticCompositionLocalOf { LocalDate.now() }
 
 fun subjectColorOptionOf(colorId: String): SubjectColorOption {
     return LuoBiSubjectPalette.firstOrNull { it.id == colorId } ?: LuoBiSubjectPalette.first()

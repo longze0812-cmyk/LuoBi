@@ -95,10 +95,15 @@ class FocusTimerController(
                 )
                 store.writeSync(snapshot)
                 _uiState.value = buildUiState(snapshot)
+                FocusTimerService.cancelCountdownAlarm(context)
                 FocusTimerService.stopService(context)
             } else {
                 _uiState.value = buildUiState(snapshot)
                 startTicker()
+                if (snapshot.mode == TimerMode.COUNTDOWN) {
+                    val remain = (snapshot.targetDurationSeconds * 1000L - elapsedMs).coerceAtLeast(1_000L)
+                    FocusTimerService.scheduleCountdownAlarm(context, remain)
+                }
                 FocusTimerService.syncForeground(context)
             }
         } else {
@@ -160,6 +165,11 @@ class FocusTimerController(
         store.writeSync(snapshot)
         _uiState.value = buildUiState(snapshot)
         startTicker()
+        if (snapshot.mode == TimerMode.COUNTDOWN) {
+            FocusTimerService.scheduleCountdownAlarm(context, snapshot.targetDurationSeconds * 1000L)
+        } else {
+            FocusTimerService.cancelCountdownAlarm(context)
+        }
         FocusTimerService.syncForeground(context)
     }
 
@@ -172,6 +182,7 @@ class FocusTimerController(
         )
         store.writeSync(snapshot)
         stopTicker()
+        FocusTimerService.cancelCountdownAlarm(context)
         _uiState.value = buildUiState(snapshot)
         FocusTimerService.syncForeground(context)
     }
@@ -189,6 +200,10 @@ class FocusTimerController(
         store.writeSync(snapshot)
         _uiState.value = buildUiState(snapshot)
         startTicker()
+        if (snapshot.mode == TimerMode.COUNTDOWN) {
+            val remainingMs = (snapshot.targetDurationSeconds * 1000L - snapshot.accumulatedMs).coerceAtLeast(1_000L)
+            FocusTimerService.scheduleCountdownAlarm(context, remainingMs)
+        }
         FocusTimerService.syncForeground(context)
     }
 
@@ -240,11 +255,13 @@ class FocusTimerController(
         )
         store.writeSync(snapshot)
         _uiState.value = buildUiState(snapshot)
+        FocusTimerService.cancelCountdownAlarm(context)
         FocusTimerService.stopService(context)
     }
 
     private fun onCountdownCompleted() {
         stopTicker()
+        FocusTimerService.cancelCountdownAlarm(context)
         val subjectName = snapshot.subjectName.ifBlank { "专注学习" }
         val durationMinutes = (snapshot.targetDurationSeconds / 60L).toInt().coerceAtLeast(1)
         snapshot = snapshot.copy(

@@ -49,6 +49,7 @@ import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.SubjectGroupEntity
 import com.luobi.app.ui.components.EmptyIllustrationKind
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.components.LuoBiEmptyIllustration
 import com.luobi.app.ui.components.computeLargestRemainderPercents
 import com.luobi.app.ui.components.formatShortChineseDate
@@ -261,7 +262,7 @@ fun AnalyticsScreen(
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val reduceMotion = rememberReduceMotion()
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
 
     var selectedRange by remember { mutableStateOf(AnalyticsRange.WEEK) }
     var periodOffset by remember { mutableIntStateOf(0) } // 0 = 当前日/周/月，-1 = 上一周期

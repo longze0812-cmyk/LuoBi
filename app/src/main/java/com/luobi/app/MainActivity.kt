@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,6 +72,7 @@ import com.luobi.app.ui.calendar.CalendarHubScreen
 import com.luobi.app.ui.calendar.DailyReviewBottomSheet
 import com.luobi.app.ui.calendar.PhotoFullscreenViewerDialog
 import com.luobi.app.ui.calendar.TodoEditorBottomSheet
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.motion.LuoBiKeepAliveTabHost
 import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.rememberReduceMotion
@@ -90,6 +92,7 @@ import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.LuoBiTheme
 import com.luobi.app.ui.timer.FocusTimerScreen
 import com.luobi.app.ui.today.TodayScreen
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -157,15 +160,17 @@ class MainActivity : FragmentActivity() {
         val app = application as LuoBiApplication
         setContent {
             LuoBiTheme {
-                LuoBiAppRoot(
-                    repository = app.repository,
-                    timerController = app.timerController,
-                    vaultManager = app.vaultManager,
-                    backupRestoreManager = app.backupRestoreManager,
-                    today = currentDate,
-                    openTimerSignal = openTimerSignal,
-                    openDailyReviewSignal = openDailyReviewSignal,
-                )
+                CompositionLocalProvider(LocalTodayDate provides currentDate) {
+                    LuoBiAppRoot(
+                        repository = app.repository,
+                        timerController = app.timerController,
+                        vaultManager = app.vaultManager,
+                        backupRestoreManager = app.backupRestoreManager,
+                        today = currentDate,
+                        openTimerSignal = openTimerSignal,
+                        openDailyReviewSignal = openDailyReviewSignal,
+                    )
+                }
             }
         }
     }
@@ -752,10 +757,21 @@ fun LuoBiAppRoot(
                             ) { destination ->
                                 when (destination) {
                                     LuoBiDestination.TODAY -> {
-                                        // 仅在「今日」页当前可见时订阅计时状态，切到其他标签页时隐藏的今日页 0 重组开销
+                                        // 仅在「今日」页可见时按“秒级变化”订阅计时状态：
+                                        // 1) 切到其他标签页时隐藏今日页 0 重组；
+                                        // 2) 在今日页停留时由 5 次/秒降为最多 1 次/秒（减少 80% 无谓重组）。
                                         val isTodayVisible = currentDestination == LuoBiDestination.TODAY
+                                        val todayTimerFlow = remember(timerController) {
+                                            timerController.uiState.distinctUntilChanged { old, new ->
+                                                old.status == new.status &&
+                                                    old.mode == new.mode &&
+                                                    old.subjectId == new.subjectId &&
+                                                    old.subjectName == new.subjectName &&
+                                                    old.displaySeconds == new.displaySeconds
+                                            }
+                                        }
                                         val timerState = if (isTodayVisible) {
-                                            timerController.uiState.collectAsState().value
+                                            todayTimerFlow.collectAsState(initial = timerController.uiState.value).value
                                         } else {
                                             FocusTimerUiState()
                                         }

@@ -83,6 +83,7 @@ import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.ui.components.EmptyIllustrationKind
 import com.luobi.app.ui.components.InkStrikethroughText
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.components.LuoBiEmptyIllustration
 import com.luobi.app.ui.components.chineseWeekdayName
 import com.luobi.app.ui.components.formatDurationCompact
@@ -142,7 +143,7 @@ fun CalendarScheduleTab(
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val reduceMotion = rememberReduceMotion()
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
 
     var gridMode by remember { mutableStateOf(CalendarGridMode.MONTH) }
     var visibleMonth by remember { mutableStateOf(YearMonth.from(selectedDate)) }

@@ -1,15 +1,18 @@
 package com.luobi.app.timer
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.luobi.app.LuoBiApplication
@@ -170,6 +173,7 @@ class FocusTimerService : Service() {
         const val CHANNEL_COMPLETE = "luobi_focus_complete"
         private const val ONGOING_NOTIFICATION_ID = 2001
         private const val COMPLETE_NOTIFICATION_ID = 2002
+        private const val COUNTDOWN_ALARM_REQUEST_CODE = 2003
 
         const val ACTION_SYNC = "com.luobi.app.timer.SYNC"
         const val ACTION_STOP = "com.luobi.app.timer.STOP"
@@ -200,6 +204,42 @@ class FocusTimerService : Service() {
             }
             manager.createNotificationChannel(ongoingChannel)
             manager.createNotificationChannel(completeChannel)
+        }
+
+        fun scheduleCountdownAlarm(context: Context, remainingMs: Long) {
+            val safeRemaining = remainingMs.coerceAtLeast(1_000L)
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val pi = buildCountdownAlarmPendingIntent(context)
+            alarmManager.cancel(pi)
+            val triggerAtElapsed = SystemClock.elapsedRealtime() + safeRemaining
+            try {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsed,
+                    pi,
+                )
+            } catch (_: SecurityException) {
+                alarmManager.set(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsed,
+                    pi,
+                )
+            }
+        }
+
+        fun cancelCountdownAlarm(context: Context) {
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            alarmManager.cancel(buildCountdownAlarmPendingIntent(context))
+        }
+
+        private fun buildCountdownAlarmPendingIntent(context: Context): PendingIntent {
+            val intent = Intent(context, CountdownAlarmReceiver::class.java)
+            return PendingIntent.getBroadcast(
+                context,
+                COUNTDOWN_ALARM_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
 
         fun syncForeground(context: Context) {
@@ -267,5 +307,17 @@ class FocusTimerService : Service() {
                 // 未授通知权限时安静跳过
             }
         }
+    }
+}
+
+/**
+ * 倒计时到点唤醒接收器：
+ * 确保息屏或 Doze 省电模式下，倒计时归零瞬间仍能及时校准完成状态、
+ * 撤下正在倒数的常驻 Chronometer（绝不倒数成负数），并弹出「本轮专注已完成」轻提醒。
+ */
+class CountdownAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val app = context.applicationContext as? LuoBiApplication
+        app?.timerController?.refreshNow()
     }
 }

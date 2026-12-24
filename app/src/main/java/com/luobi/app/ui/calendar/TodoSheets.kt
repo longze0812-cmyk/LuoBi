@@ -83,6 +83,7 @@ import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.data.repository.DeletedTodoSnapshot
 import com.luobi.app.ui.components.EmptyIllustrationKind
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.components.LuoBiEmptyIllustration
 import com.luobi.app.ui.components.formatDateTimeShort
 import com.luobi.app.ui.components.formatShortChineseDate
@@ -899,7 +900,7 @@ fun AllTodosScreen(
 ) {
     val scope = rememberCoroutineScope()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var statusFilter by remember { mutableStateOf(AllTodoStatusFilter.ALL) }

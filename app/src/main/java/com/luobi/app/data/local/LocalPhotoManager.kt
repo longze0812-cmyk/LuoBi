@@ -79,17 +79,31 @@ object LocalPhotoManager {
 
             val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_LONG_EDGE_PX)
 
-            // 3. 第二遍解码采样后的位图
-            val decodeOptions = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val decoded = resolver.openInputStream(sourceUri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, decodeOptions)
+            // 3. 第二遍解码采样后的位图（超大 50MP+ 照片若遇低内存自动降档重试，绝不 OOM 闪退）
+            val decoded = try {
+                val decodeOptions = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                resolver.openInputStream(sourceUri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, decodeOptions)
+                }
+            } catch (_: OutOfMemoryError) {
+                val fallbackOptions = BitmapFactory.Options().apply {
+                    inSampleSize = (sampleSize * 2).coerceAtLeast(2)
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                resolver.openInputStream(sourceUri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, fallbackOptions)
+                }
             } ?: return@withContext null
 
             // 4. 精确等比缩放到长边 <= 1440px 并应用 EXIF 旋转矩阵
-            val finalBitmap = transformBitmap(decoded, orientation, MAX_LONG_EDGE_PX)
+            val finalBitmap = try {
+                transformBitmap(decoded, orientation, MAX_LONG_EDGE_PX)
+            } catch (_: OutOfMemoryError) {
+                decoded
+            }
             if (finalBitmap !== decoded) {
                 decoded.recycle()
             }
@@ -98,6 +112,8 @@ object LocalPhotoManager {
             val relativePath = saveBitmapToPrivateStorage(context, finalBitmap)
             finalBitmap.recycle()
             relativePath
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }

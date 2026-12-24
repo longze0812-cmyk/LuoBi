@@ -66,11 +66,14 @@ class TimerStateStore(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun currentBootCount(): Int {
-        return try {
+        cachedBootCount?.let { return it }
+        val value = try {
             Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
         } catch (_: Exception) {
             -1
         }
+        cachedBootCount = value
+        return value
     }
 
     fun read(): TimerSnapshot {
@@ -111,6 +114,9 @@ class TimerStateStore(private val context: Context) {
     }
 
     companion object {
+        @Volatile
+        private var cachedBootCount: Int? = null
+
         private const val PREFS_NAME = "luobi_timer_state"
         private const val KEY_STATUS = "status"
         private const val KEY_MODE = "mode"
