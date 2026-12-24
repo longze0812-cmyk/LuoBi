@@ -32,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -53,7 +51,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,8 +76,8 @@ import com.luobi.app.ui.theme.tabular
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
-import kotlin.math.PI
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -89,6 +90,7 @@ data class SubjectDurationItem(
     val softColor: Color,
     val totalSeconds: Long,
     val share: Float,
+    val percentInt: Int,
 )
 
 data class StackedBarColumn(
@@ -111,8 +113,47 @@ enum class BarChartMode {
 }
 
 /**
+ * 将纵轴最大值平滑向上取整到清爽的小时刻度（以 0 为底）：
+ * - ≤ 1小时：1小时（0 / 0.5h / 1h）
+ * - ≤ 4小时：向上取整至 1小时或 0.5小时整档（如 3小时 -> 0 / 1.5h / 3h）
+ * - > 4小时：向上取整至 2小时偶档（保证中线整数）
+ */
+private fun computeNiceAxisMaxSeconds(rawMaxSeconds: Long): Long {
+    val safeSec = rawMaxSeconds.coerceAtLeast(30 * 60L)
+    val hours = safeSec / 3600.0
+    val niceHours = when {
+        hours <= 1.0 -> 1.0
+        hours <= 2.0 -> 2.0
+        hours <= 3.0 -> 3.0
+        hours <= 4.0 -> 4.0
+        else -> ceil(hours / 2.0) * 2.0
+    }
+    return (niceHours * 3600.0).toLong()
+}
+
+private fun formatAxisHourTick(seconds: Long): String {
+    if (seconds <= 0L) return "0"
+    val halfHours = (seconds / 1800.0).roundToInt()
+    return if (halfHours % 2 == 0) {
+        "${halfHours / 2}h"
+    } else {
+        "${halfHours / 2}.5h"
+    }
+}
+
+private fun formatBarTopLabel(seconds: Long): String {
+    if (seconds <= 0L) return ""
+    val mins = (seconds / 60L).toInt()
+    if (mins < 60) return "${mins}分"
+    val h = mins / 60
+    val m = mins % 60
+    return if (m == 0) "${h}h" else "${h}h${m}m"
+}
+
+/**
  * 图表 1：分科柱状图 / 按日堆叠柱状图
- * 严格遵循第 2 档顺滑缓动（540ms CubicBezierEasing(0.22, 1, 0.36, 1)，无软绵绵回弹）。
+ * - 纵轴固定从 0 起算，左侧带极淡小时刻度（0 / 半程 / 顶值），柱顶配简洁总时长标注
+ * - 严格遵循第 2 档顺滑缓动（560ms CubicBezierEasing(0.22, 1, 0.36, 1)，无回弹）
  */
 @Composable
 fun SubjectOrStackedBarChartCard(
@@ -124,6 +165,7 @@ fun SubjectOrStackedBarChartCard(
 ) {
     val reduceMotion = rememberReduceMotion()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
+    val textMeasurer = rememberTextMeasurer()
     var barMode by remember(allowStackedToggle) {
         mutableStateOf(if (allowStackedToggle) BarChartMode.STACKED_DAILY else BarChartMode.BY_SUBJECT)
     }
@@ -142,6 +184,15 @@ fun SubjectOrStackedBarChartCard(
         }
     }
 
+    val topLabelStyle = MaterialTheme.typography.labelSmall.tabular().copy(
+        fontSize = 9.5.sp,
+        color = LuoBiColors.InkSecondary,
+    )
+    val axisTickStyle = MaterialTheme.typography.labelSmall.tabular().copy(
+        fontSize = 9.5.sp,
+        color = LuoBiColors.InkMuted,
+    )
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -154,7 +205,11 @@ fun SubjectOrStackedBarChartCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                ) {
                     Text(
                         text = if (barMode == BarChartMode.STACKED_DAILY) "每日分科堆叠" else "分科时长对比",
                         style = MaterialTheme.typography.titleMedium,
@@ -193,6 +248,8 @@ fun SubjectOrStackedBarChartCard(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (selected) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -204,90 +261,134 @@ fun SubjectOrStackedBarChartCard(
             Spacer(modifier = Modifier.height(14.dp))
 
             if (barMode == BarChartMode.STACKED_DAILY && stackedColumns.isNotEmpty()) {
-                val maxSec = stackedColumns.maxOfOrNull { it.totalSeconds }?.coerceAtLeast(60L) ?: 60L
+                val rawMaxSec = stackedColumns.maxOfOrNull { it.totalSeconds } ?: 0L
+                val axisMaxSec = computeNiceAxisMaxSeconds(rawMaxSec)
                 val count = stackedColumns.size
+                val yAxisWidthDp = 28.dp
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(168.dp)
-                        .pointerInput(stackedColumns) {
-                            detectTapGestures { offset ->
-                                val slotW = size.width.toFloat() / count.coerceAtLeast(1)
-                                val idx = (offset.x / slotW).toInt().coerceIn(0, count - 1)
-                                haptic.confirm()
-                                selectedColumnIdx = if (selectedColumnIdx == idx) null else idx
-                            }
-                        },
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val topPad = 14.dp.toPx()
-                        val bottomPad = 6.dp.toPx()
-                        val chartH = (size.height - topPad - bottomPad).coerceAtLeast(10f)
-                        val baselineY = size.height - bottomPad
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    // 极淡纵轴小时刻度（从 0 起算）
+                    Column(
+                        modifier = Modifier
+                            .width(yAxisWidthDp)
+                            .height(176.dp)
+                            .padding(top = 14.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        Text(formatAxisHourTick(axisMaxSec), style = axisTickStyle)
+                        Text(formatAxisHourTick(axisMaxSec / 2L), style = axisTickStyle)
+                        Text("0", style = axisTickStyle)
+                    }
 
-                        // 2 条极细暖纸参考线
-                        listOf(0.5f, 1.0f).forEach { frac ->
-                            val y = baselineY - chartH * frac
-                            drawLine(
-                                color = LuoBiColors.DividerStroke.copy(alpha = 0.55f),
-                                start = Offset(0f, y),
-                                end = Offset(size.width, y),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-                            )
-                        }
-                        drawLine(
-                            color = LuoBiColors.DividerStroke,
-                            start = Offset(0f, baselineY),
-                            end = Offset(size.width, baselineY),
-                            strokeWidth = 1.dp.toPx(),
-                        )
+                    Spacer(modifier = Modifier.width(6.dp))
 
-                        val slotW = size.width / count.coerceAtLeast(1)
-                        val barW = (slotW * 0.52f).coerceIn(10.dp.toPx(), 26.dp.toPx())
-                        val gapPx = 1.5.dp.toPx()
-                        val cornerR = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(176.dp)
+                            .pointerInput(stackedColumns) {
+                                detectTapGestures { offset ->
+                                    val slotW = size.width.toFloat() / count.coerceAtLeast(1)
+                                    val idx = (offset.x / slotW).toInt().coerceIn(0, count - 1)
+                                    haptic.confirm()
+                                    selectedColumnIdx = if (selectedColumnIdx == idx) null else idx
+                                }
+                            },
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val topPad = 20.dp.toPx()
+                            val bottomPad = 6.dp.toPx()
+                            val chartH = (size.height - topPad - bottomPad).coerceAtLeast(10f)
+                            val baselineY = size.height - bottomPad
 
-                        stackedColumns.forEachIndexed { colIdx, col ->
-                            val centerX = slotW * colIdx + slotW / 2f
-                            val isHighlighted = selectedColumnIdx == null || selectedColumnIdx == colIdx
-                            val colAlpha = if (isHighlighted) 1f else 0.35f
-
-                            // 轻微阶梯式生长，保持第 2 档顺滑质感
-                            val stagger = (colIdx.toFloat() / count.coerceAtLeast(1)) * 0.25f
-                            val localP = ((animProgress.value - stagger) / 0.75f).coerceIn(0f, 1f)
-
-                            if (selectedColumnIdx == colIdx) {
-                                drawRoundRect(
-                                    color = LuoBiColors.SecondaryFill.copy(alpha = 0.65f),
-                                    topLeft = Offset(centerX - barW * 0.8f, topPad),
-                                    size = Size(barW * 1.6f, chartH),
-                                    cornerRadius = CornerRadius(8.dp.toPx()),
+                            // 极细暖纸参考线（50% 与 100%）
+                            listOf(0.5f, 1.0f).forEach { frac ->
+                                val y = baselineY - chartH * frac
+                                drawLine(
+                                    color = LuoBiColors.DividerStroke.copy(alpha = 0.55f),
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = 1.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
                                 )
                             }
+                            drawLine(
+                                color = LuoBiColors.DividerStroke,
+                                start = Offset(0f, baselineY),
+                                end = Offset(size.width, baselineY),
+                                strokeWidth = 1.dp.toPx(),
+                            )
 
-                            var currentBottom = baselineY
-                            col.segments.forEach { seg ->
-                                val rawH = (seg.totalSeconds.toFloat() / maxSec.toFloat()) * chartH * localP
-                                if (rawH > 1.5f) {
-                                    val segH = (rawH - gapPx).coerceAtLeast(2f)
-                                    val topY = currentBottom - segH
+                            val slotW = size.width / count.coerceAtLeast(1)
+                            val barW = (slotW * 0.52f).coerceIn(10.dp.toPx(), 24.dp.toPx())
+                            val gapPx = 1.5.dp.toPx()
+                            val cornerR = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+
+                            stackedColumns.forEachIndexed { colIdx, col ->
+                                val centerX = slotW * colIdx + slotW / 2f
+                                val isHighlighted = selectedColumnIdx == null || selectedColumnIdx == colIdx
+                                val colAlpha = if (isHighlighted) 1f else 0.35f
+
+                                val stagger = (colIdx.toFloat() / count.coerceAtLeast(1)) * 0.25f
+                                val localP = ((animProgress.value - stagger) / 0.75f).coerceIn(0f, 1f)
+
+                                if (selectedColumnIdx == colIdx) {
                                     drawRoundRect(
-                                        color = seg.color.copy(alpha = colAlpha),
-                                        topLeft = Offset(centerX - barW / 2f, topY),
-                                        size = Size(barW, segH),
-                                        cornerRadius = cornerR,
+                                        color = LuoBiColors.SecondaryFill.copy(alpha = 0.65f),
+                                        topLeft = Offset(centerX - barW * 0.8f, topPad),
+                                        size = Size(barW * 1.6f, chartH),
+                                        cornerRadius = CornerRadius(8.dp.toPx()),
                                     )
-                                    currentBottom = topY - gapPx
+                                }
+
+                                var currentBottom = baselineY
+                                col.segments.forEach { seg ->
+                                    val rawH = (seg.totalSeconds.toFloat() / axisMaxSec.toFloat()) * chartH * localP
+                                    if (rawH > 1.5f) {
+                                        val segH = (rawH - gapPx).coerceAtLeast(2f)
+                                        val topY = (currentBottom - segH).coerceAtLeast(topPad)
+                                        drawRoundRect(
+                                            color = seg.color.copy(alpha = colAlpha),
+                                            topLeft = Offset(centerX - barW / 2f, topY),
+                                            size = Size(barW, (currentBottom - topY).coerceAtLeast(2f)),
+                                            cornerRadius = cornerR,
+                                        )
+                                        currentBottom = topY - gapPx
+                                    }
+                                }
+
+                                // 柱顶简洁总时长标注
+                                if (col.totalSeconds > 0L && localP > 0.75f) {
+                                    val label = formatBarTopLabel(col.totalSeconds)
+                                    val labelAlpha = ((localP - 0.75f) / 0.25f).coerceIn(0f, 1f) * colAlpha
+                                    val measured = textMeasurer.measure(
+                                        text = label,
+                                        style = topLabelStyle.copy(
+                                            color = if (selectedColumnIdx == colIdx) {
+                                                LuoBiColors.AccentPine.copy(alpha = labelAlpha)
+                                            } else {
+                                                LuoBiColors.InkMuted.copy(alpha = labelAlpha)
+                                            },
+                                        ),
+                                    )
+                                    val tx = (centerX - measured.size.width / 2f)
+                                        .coerceIn(0f, (size.width - measured.size.width).coerceAtLeast(0f))
+                                    val ty = (currentBottom - measured.size.height - 2.dp.toPx())
+                                        .coerceAtLeast(0f)
+                                    drawText(measured, topLeft = Offset(tx, ty))
                                 }
                             }
                         }
                     }
                 }
 
-                // 底部 X 轴标签
-                Row(modifier = Modifier.fillMaxWidth()) {
+                // 底部 X 轴标签（与柱体左对齐，跳过左侧 Y 轴宽度）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = yAxisWidthDp + 6.dp),
+                ) {
                     stackedColumns.forEachIndexed { idx, col ->
                         val selected = selectedColumnIdx == idx
                         Text(
@@ -344,7 +445,7 @@ fun SubjectOrStackedBarChartCard(
                     }
                 }
             } else {
-                // 分科横向/柱状对比（按总时长降序，每个科目清晰展示色彩柱与时长）
+                // 分科横向对比（按总时长降序，使用最大余数法百分比）
                 val maxSec = subjectItems.maxOfOrNull { it.totalSeconds }?.coerceAtLeast(1L) ?: 1L
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     subjectItems.forEachIndexed { idx, item ->
@@ -386,7 +487,7 @@ fun SubjectOrStackedBarChartCard(
                                     )
                                 }
                                 Text(
-                                    text = "${formatDurationHuman(item.totalSeconds)} · ${(item.share * 100f).roundToInt()}%",
+                                    text = "${formatDurationHuman(item.totalSeconds)} · ${item.percentInt}%",
                                     style = MaterialTheme.typography.labelMedium.tabular(),
                                     color = LuoBiColors.InkSecondary,
                                 )
@@ -417,8 +518,8 @@ fun SubjectOrStackedBarChartCard(
 
 /**
  * 图表 2：交互式科目占比环图
- * - 进场 / 切换周期 600ms 顺滑扫入（第 2 档缓动）
- * - 支持直接点击扇区或下方图例：选中扇区平滑微扩（描边加宽 + 微量外移），环心文字平滑切换为该科时长与占比
+ * - 百分比采用最大余数法凑满 100%，图例精简边距与字号减少长科目截断
+ * - 点击扇区或图例：选中扇区平滑微扩（420ms），环心文字柔和切换
  */
 @Composable
 fun InteractiveDonutChartCard(
@@ -444,7 +545,6 @@ fun InteractiveDonutChartCard(
         }
     }
 
-    // 预计算每个扇区的起止角度（从 12 点钟方向 -90° 起）
     val slices = remember(subjectItems) {
         val gapDeg = if (subjectItems.size > 1) 2.2f else 0f
         var cursor = 0f
@@ -457,7 +557,6 @@ fun InteractiveDonutChartCard(
         }
     }
 
-    // 为每个扇区单独提供平滑微扩动画（420ms，第 2 档缓动）
     val expansions = slices.map { (item, _, _) ->
         val isSelected = selectedSubjectId == item.subjectId
         animateFloatAsState(
@@ -525,7 +624,6 @@ fun InteractiveDonutChartCard(
                             val innerR = outerR * 0.42f
 
                             if (dist < innerR) {
-                                // 点击环心回到总计
                                 if (selectedSubjectId != null) {
                                     haptic.confirm()
                                     selectedSubjectId = null
@@ -534,7 +632,6 @@ fun InteractiveDonutChartCard(
                             }
 
                             if (dist <= outerR) {
-                                // 从 -90°（正上方 12 点）顺时针算 0..360
                                 var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
                                 if (deg < 0f) deg += 360f
                                 val hit = slices.firstOrNull { (_, start, sweep) ->
@@ -560,7 +657,6 @@ fun InteractiveDonutChartCard(
                     val baseRadius = (size.minDimension / 2f) - outerMargin - baseStroke / 2f
                     val center = Offset(size.width / 2f, size.height / 2f)
 
-                    // 轨道浅底
                     drawCircle(
                         color = LuoBiColors.SecondaryFill.copy(alpha = 0.65f),
                         radius = baseRadius,
@@ -602,7 +698,6 @@ fun InteractiveDonutChartCard(
                     }
                 }
 
-                // 环心文字平滑切换
                 AnimatedContent(
                     targetState = selectedItem,
                     transitionSpec = {
@@ -654,7 +749,7 @@ fun InteractiveDonutChartCard(
                                 color = LuoBiColors.InkPrimary,
                             )
                             Text(
-                                text = "占 ${(active.share * 100f).roundToInt()}%",
+                                text = "占 ${active.percentInt}%",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = LuoBiColors.InkSecondary,
                             )
@@ -665,13 +760,13 @@ fun InteractiveDonutChartCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 2 列干净图例，点图例同样联动扇区微扩
+            // 紧凑 2 列图例：压缩左右边距并略收字号，减少长科目名称截断；总占比严格 100%
             subjectItems.chunked(2).forEach { pair ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     pair.forEach { item ->
                         val isSelected = selectedSubjectId == item.subjectId
@@ -689,7 +784,7 @@ fun InteractiveDonutChartCard(
                                     haptic.confirm()
                                     selectedSubjectId = if (isSelected) null else item.subjectId
                                 }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -699,14 +794,14 @@ fun InteractiveDonutChartCard(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(item.color),
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = item.subjectName,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                                     color = LuoBiColors.InkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -714,8 +809,8 @@ fun InteractiveDonutChartCard(
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${(item.share * 100f).roundToInt()}%",
-                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                text = "${item.percentInt}%",
+                                style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.sp),
                                 color = LuoBiColors.InkSecondary,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -730,8 +825,9 @@ fun InteractiveDonutChartCard(
 
 /**
  * 图表 3：近 7 天 / 近 30 天趋势折线图
- * - 绘出动画：620ms 沿路径平滑左至右绘出（PathMeasure.getSegment）+ 柔和墨绿面积渐变
- * - 手指按住水平滑动或点击：吸附到最近日期刻度，弹出气泡（自动边界防裁剪），每次跨刻度触发克制轻震动
+ * - 纵轴严格固定从 0 起算，左侧附清晰小时刻度（0 / 半程 / 顶值）
+ * - 平滑曲线带防下穿裁剪（严格限制在 [topPad, baselineY]，绝不低于 0）
+ * - 绘出动画（620ms）+ 手指按住滑动气泡与刻度轻震动
  */
 @Composable
 fun InteractiveTrendLineChartCard(
@@ -760,12 +856,17 @@ fun InteractiveTrendLineChartCard(
         }
     }
 
-    val maxSeconds = remember(points) {
-        (points.maxOfOrNull { it.totalSeconds } ?: 0L).coerceAtLeast(30 * 60L)
-    }
+    val rawMaxSeconds = remember(points) { points.maxOfOrNull { it.totalSeconds } ?: 0L }
+    val axisMaxSeconds = remember(rawMaxSeconds) { computeNiceAxisMaxSeconds(rawMaxSeconds) }
     val averageSeconds = remember(points) {
         if (points.isEmpty()) 0L else points.sumOf { it.totalSeconds } / points.size
     }
+
+    val axisTickStyle = MaterialTheme.typography.labelSmall.tabular().copy(
+        fontSize = 9.5.sp,
+        color = LuoBiColors.InkMuted,
+    )
+    val yAxisWidthDp = 28.dp
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -831,12 +932,11 @@ fun InteractiveTrendLineChartCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 气泡读数栏（滑动或点选时高亮，固定占高避免页面抖动）
             val activePoint = activeIndex?.let { points.getOrNull(it) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(32.dp),
+                    .height(30.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (activePoint != null) {
@@ -865,7 +965,7 @@ fun InteractiveTrendLineChartCard(
                     }
                 } else {
                     Text(
-                        text = "峰值 ${formatDurationCompact(points.maxOfOrNull { it.totalSeconds } ?: 0L)}",
+                        text = "峰值 ${formatDurationCompact(rawMaxSeconds)} · 纵轴以 0 起算",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = LuoBiColors.InkMuted,
                     )
@@ -874,189 +974,218 @@ fun InteractiveTrendLineChartCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // 折线画布：支持点击 + 手指水平滑动吸附刻度
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(164.dp)
-                    .pointerInput(points) {
-                        val hPad = 12.dp.toPx()
-                        fun xToIndex(x: Float): Int {
-                            val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
-                            val frac = ((x - hPad) / usableW).coerceIn(0f, 1f)
-                            return (frac * (points.size - 1).coerceAtLeast(1)).roundToInt()
-                                .coerceIn(0, (points.size - 1).coerceAtLeast(0))
-                        }
-                        detectTapGestures { offset ->
-                            if (points.isEmpty()) return@detectTapGestures
-                            val idx = xToIndex(offset.x)
-                            if (activeIndex != idx) {
-                                haptic.confirm()
-                                activeIndex = idx
+            // 左侧 0-based 纵轴刻度 + 右侧折线画布
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .width(yAxisWidthDp)
+                        .height(164.dp)
+                        .padding(top = 8.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(formatAxisHourTick(axisMaxSeconds), style = axisTickStyle)
+                    Text(formatAxisHourTick(axisMaxSeconds / 2L), style = axisTickStyle)
+                    Text("0", style = axisTickStyle)
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(164.dp)
+                        .pointerInput(points) {
+                            val hPad = 10.dp.toPx()
+                            fun xToIndex(x: Float): Int {
+                                val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
+                                val frac = ((x - hPad) / usableW).coerceIn(0f, 1f)
+                                return (frac * (points.size - 1).coerceAtLeast(1)).roundToInt()
+                                    .coerceIn(0, (points.size - 1).coerceAtLeast(0))
                             }
-                        }
-                    }
-                    .pointerInput(points) {
-                        val hPad = 12.dp.toPx()
-                        fun xToIndex(x: Float): Int {
-                            val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
-                            val frac = ((x - hPad) / usableW).coerceIn(0f, 1f)
-                            return (frac * (points.size - 1).coerceAtLeast(1)).roundToInt()
-                                .coerceIn(0, (points.size - 1).coerceAtLeast(0))
-                        }
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                if (points.isEmpty()) return@detectHorizontalDragGestures
+                            detectTapGestures { offset ->
+                                if (points.isEmpty()) return@detectTapGestures
                                 val idx = xToIndex(offset.x)
                                 if (activeIndex != idx) {
                                     haptic.confirm()
                                     activeIndex = idx
                                 }
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                change.consume()
-                                if (points.isEmpty()) return@detectHorizontalDragGestures
-                                val idx = xToIndex(change.position.x)
-                                if (activeIndex != idx) {
-                                    haptic.confirm()
-                                    activeIndex = idx
-                                }
-                            },
-                        )
-                    },
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    if (points.isEmpty()) return@Canvas
-                    val hPad = 12.dp.toPx()
-                    val topPad = 14.dp.toPx()
-                    val bottomPad = 12.dp.toPx()
-                    val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
-                    val usableH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
-                    val baselineY = size.height - bottomPad
-
-                    // 背景水平参考线
-                    listOf(0f, 0.5f, 1f).forEach { frac ->
-                        val y = baselineY - usableH * frac
-                        drawLine(
-                            color = LuoBiColors.DividerStroke.copy(alpha = if (frac == 0f) 0.9f else 0.5f),
-                            start = Offset(hPad, y),
-                            end = Offset(size.width - hPad, y),
-                            strokeWidth = 1.dp.toPx(),
-                            pathEffect = if (frac == 0f) null else PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-                        )
-                    }
-
-                    val stepX = if (points.size > 1) usableW / (points.size - 1) else 0f
-                    val coords = points.mapIndexed { idx, pt ->
-                        val x = hPad + idx * stepX
-                        val ratio = (pt.totalSeconds.toFloat() / maxSeconds.toFloat()).coerceIn(0f, 1f)
-                        val y = baselineY - ratio * usableH
-                        Offset(x, y)
-                    }
-
-                    // 构造顺滑曲线路径（温和 Catmull/中点贝塞尔，不过冲负数）
-                    val linePath = Path().apply {
-                        moveTo(coords.first().x, coords.first().y)
-                        for (i in 0 until coords.lastIndex) {
-                            val p0 = coords[i]
-                            val p1 = coords[i + 1]
-                            val midX = (p0.x + p1.x) / 2f
-                            cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
-                        }
-                    }
-
-                    val fillPath = Path().apply {
-                        addPath(linePath)
-                        lineTo(coords.last().x, baselineY)
-                        lineTo(coords.first().x, baselineY)
-                        close()
-                    }
-
-                    val progress = drawProgress.value.coerceIn(0f, 1f)
-
-                    // 渐变底色随绘出进度自左向右自然浮现
-                    clipRect(right = hPad + usableW * progress + 2f) {
-                        drawPath(
-                            path = fillPath,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    LuoBiColors.AccentPine.copy(alpha = 0.22f),
-                                    LuoBiColors.AccentPine.copy(alpha = 0.01f),
-                                ),
-                                startY = topPad,
-                                endY = baselineY,
-                            ),
-                        )
-                    }
-
-                    // PathMeasure 绘出折线
-                    val measure = PathMeasure()
-                    measure.setPath(linePath, false)
-                    val animatedLine = Path()
-                    measure.getSegment(0f, measure.length * progress, animatedLine, true)
-
-                    drawPath(
-                        path = animatedLine,
-                        color = LuoBiColors.AccentPine,
-                        style = Stroke(
-                            width = 2.6.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
-                    )
-
-                    // 近 7 天展示柔和圆点节点
-                    if (!use30Days && progress > 0.7f) {
-                        val dotAlpha = ((progress - 0.7f) / 0.3f).coerceIn(0f, 1f)
-                        coords.forEachIndexed { idx, pt ->
-                            if (idx != activeIndex) {
-                                drawCircle(
-                                    color = LuoBiColors.CardIvory.copy(alpha = dotAlpha),
-                                    radius = 3.8.dp.toPx(),
-                                    center = pt,
-                                )
-                                drawCircle(
-                                    color = LuoBiColors.AccentPine.copy(alpha = dotAlpha),
-                                    radius = 3.8.dp.toPx(),
-                                    center = pt,
-                                    style = Stroke(width = 1.8.dp.toPx()),
-                                )
                             }
                         }
-                    }
+                        .pointerInput(points) {
+                            val hPad = 10.dp.toPx()
+                            fun xToIndex(x: Float): Int {
+                                val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
+                                val frac = ((x - hPad) / usableW).coerceIn(0f, 1f)
+                                return (frac * (points.size - 1).coerceAtLeast(1)).roundToInt()
+                                    .coerceIn(0, (points.size - 1).coerceAtLeast(0))
+                            }
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    if (points.isEmpty()) return@detectHorizontalDragGestures
+                                    val idx = xToIndex(offset.x)
+                                    if (activeIndex != idx) {
+                                        haptic.confirm()
+                                        activeIndex = idx
+                                    }
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    if (points.isEmpty()) return@detectHorizontalDragGestures
+                                    val idx = xToIndex(change.position.x)
+                                    if (activeIndex != idx) {
+                                        haptic.confirm()
+                                        activeIndex = idx
+                                    }
+                                },
+                            )
+                        },
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        if (points.isEmpty()) return@Canvas
+                        val hPad = 10.dp.toPx()
+                        val topPad = 12.dp.toPx()
+                        val bottomPad = 10.dp.toPx()
+                        val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
+                        val usableH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+                        val baselineY = size.height - bottomPad
 
-                    // 选中/滑动刻度垂直引导线与焦点圆点
-                    val selIdx = activeIndex
-                    if (selIdx != null && selIdx in coords.indices) {
-                        val pt = coords[selIdx]
-                        drawLine(
-                            color = LuoBiColors.StampVermilion.copy(alpha = 0.45f),
-                            start = Offset(pt.x, topPad),
-                            end = Offset(pt.x, baselineY),
-                            strokeWidth = 1.2.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
-                        )
-                        drawCircle(
-                            color = LuoBiColors.StampVermilion.copy(alpha = 0.18f),
-                            radius = 9.dp.toPx(),
-                            center = pt,
-                        )
-                        drawCircle(
-                            color = LuoBiColors.CardIvory,
-                            radius = 5.dp.toPx(),
-                            center = pt,
-                        )
-                        drawCircle(
-                            color = LuoBiColors.StampVermilion,
-                            radius = 5.dp.toPx(),
-                            center = pt,
-                            style = Stroke(width = 2.2.dp.toPx()),
-                        )
+                        // 背景参考线（0 实线基线，50% / 100% 细虚线）
+                        listOf(0f, 0.5f, 1f).forEach { frac ->
+                            val y = baselineY - usableH * frac
+                            drawLine(
+                                color = LuoBiColors.DividerStroke.copy(alpha = if (frac == 0f) 0.95f else 0.55f),
+                                start = Offset(hPad, y),
+                                end = Offset(size.width - hPad, y),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = if (frac == 0f) null else PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
+                            )
+                        }
+
+                        // 纵轴严格以 0 秒映射至 baselineY，axisMaxSeconds 映射至 topPad
+                        val stepX = if (points.size > 1) usableW / (points.size - 1) else 0f
+                        val coords = points.mapIndexed { idx, pt ->
+                            val x = hPad + idx * stepX
+                            val ratio = (pt.totalSeconds.toFloat() / axisMaxSeconds.toFloat()).coerceIn(0f, 1f)
+                            val y = (baselineY - ratio * usableH).coerceIn(topPad, baselineY)
+                            Offset(x, y)
+                        }
+
+                        // 水平切线三阶贝塞尔曲线：数学保单调，不产生任何下穿 0 的过冲
+                        val linePath = Path().apply {
+                            moveTo(coords.first().x, coords.first().y)
+                            for (i in 0 until coords.lastIndex) {
+                                val p0 = coords[i]
+                                val p1 = coords[i + 1]
+                                val midX = (p0.x + p1.x) / 2f
+                                val cy0 = p0.y.coerceIn(topPad, baselineY)
+                                val cy1 = p1.y.coerceIn(topPad, baselineY)
+                                cubicTo(midX, cy0, midX, cy1, p1.x, cy1)
+                            }
+                        }
+
+                        val fillPath = Path().apply {
+                            addPath(linePath)
+                            lineTo(coords.last().x, baselineY)
+                            lineTo(coords.first().x, baselineY)
+                            close()
+                        }
+
+                        val progress = drawProgress.value.coerceIn(0f, 1f)
+
+                        // 双重防下穿裁剪：严格限制在 [topPad - 4dp, baselineY + 1.5dp]
+                        clipRect(
+                            left = hPad - 2.dp.toPx(),
+                            top = topPad - 4.dp.toPx(),
+                            right = hPad + usableW * progress + 2.dp.toPx(),
+                            bottom = baselineY + 1.5.dp.toPx(),
+                        ) {
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        LuoBiColors.AccentPine.copy(alpha = 0.22f),
+                                        LuoBiColors.AccentPine.copy(alpha = 0.01f),
+                                    ),
+                                    startY = topPad,
+                                    endY = baselineY,
+                                ),
+                            )
+                        }
+
+                        val measure = PathMeasure()
+                        measure.setPath(linePath, false)
+                        val animatedLine = Path()
+                        measure.getSegment(0f, measure.length * progress, animatedLine, true)
+
+                        clipRect(
+                            left = 0f,
+                            top = 0f,
+                            right = size.width,
+                            bottom = baselineY + 1.5.dp.toPx(),
+                        ) {
+                            drawPath(
+                                path = animatedLine,
+                                color = LuoBiColors.AccentPine,
+                                style = Stroke(
+                                    width = 2.5.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                ),
+                            )
+                        }
+
+                        if (!use30Days && progress > 0.7f) {
+                            val dotAlpha = ((progress - 0.7f) / 0.3f).coerceIn(0f, 1f)
+                            coords.forEachIndexed { idx, pt ->
+                                if (idx != activeIndex) {
+                                    drawCircle(
+                                        color = LuoBiColors.CardIvory.copy(alpha = dotAlpha),
+                                        radius = 3.8.dp.toPx(),
+                                        center = pt,
+                                    )
+                                    drawCircle(
+                                        color = LuoBiColors.AccentPine.copy(alpha = dotAlpha),
+                                        radius = 3.8.dp.toPx(),
+                                        center = pt,
+                                        style = Stroke(width = 1.8.dp.toPx()),
+                                    )
+                                }
+                            }
+                        }
+
+                        val selIdx = activeIndex
+                        if (selIdx != null && selIdx in coords.indices) {
+                            val pt = coords[selIdx]
+                            drawLine(
+                                color = LuoBiColors.StampVermilion.copy(alpha = 0.45f),
+                                start = Offset(pt.x, topPad),
+                                end = Offset(pt.x, baselineY),
+                                strokeWidth = 1.2.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
+                            )
+                            drawCircle(
+                                color = LuoBiColors.StampVermilion.copy(alpha = 0.18f),
+                                radius = 9.dp.toPx(),
+                                center = pt,
+                            )
+                            drawCircle(
+                                color = LuoBiColors.CardIvory,
+                                radius = 5.dp.toPx(),
+                                center = pt,
+                            )
+                            drawCircle(
+                                color = LuoBiColors.StampVermilion,
+                                radius = 5.dp.toPx(),
+                                center = pt,
+                                style = Stroke(width = 2.2.dp.toPx()),
+                            )
+                        }
                     }
                 }
             }
 
-            // 底部日期刻度
+            // 底部日期刻度（与折线画布左对齐）
             if (points.isNotEmpty()) {
                 val labelIndices = if (!use30Days) {
                     points.indices.toList()
@@ -1066,7 +1195,7 @@ fun InteractiveTrendLineChartCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                        .padding(start = yAxisWidthDp + 8.dp, end = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     labelIndices.forEach { idx ->
@@ -1086,22 +1215,22 @@ fun InteractiveTrendLineChartCard(
 }
 
 /**
- * 图表 4：打卡热力图（近 12 周 · 84 天）
- * - 对角波纹淡入动画（640ms，第 2 档顺滑曲线，零回弹）
- * - 点击任意一天格子，高亮朱砂边框并展开当天明细（分科汇总与单笔专注记录）
+ * 图表 4：近 12 周打卡热力图（12 列 × 7 行，每列周一至周日）
+ * - 第 12 列（本周）严格按 <= today 渲染（例如周四渲染一至四 4 格，五至日留空）
+ * - 点击坐标与绘制几何完全同源，点选任意已过去/今天格子立即精准命中
+ * - 对角波纹淡入（640ms，第 2 档缓动）+ 选中当天朱砂描边与下方明细展开
  */
 @Composable
 fun StudyHeatmapCard(
     sessions: List<StudySessionEntity>,
     allSubjectsMap: Map<Long, SubjectEntity>,
+    today: LocalDate,
     filterKey: String,
     hapticsEnabled: Boolean,
 ) {
     val reduceMotion = rememberReduceMotion()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
-    val today = remember { LocalDate.now() }
 
-    // 构造 12 列（每周 Mon..Sun），最后一列覆盖本周
     val weeks = 12
     val currentWeekMonday = remember(today) {
         today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -1117,7 +1246,7 @@ fun StudyHeatmapCard(
         sessionsByDay.mapValues { (_, list) -> (list.sumOf { it.durationSeconds } / 60L).toInt() }
     }
 
-    var selectedDate by remember(filterKey) { mutableStateOf(today) }
+    var selectedDate by remember(filterKey, today) { mutableStateOf(today) }
 
     val rippleAnim = remember { Animatable(0f) }
     LaunchedEffect(filterKey, reduceMotion) {
@@ -1172,20 +1301,23 @@ fun StudyHeatmapCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                ) {
                     Text(
                         text = "近 12 周打卡热力图",
                         style = MaterialTheme.typography.titleMedium,
                         color = LuoBiColors.InkPrimary,
                     )
                     Text(
-                        text = "累计打卡 $activeDaysCount 天 · 点格子查看当天明细",
+                        text = "累计打卡 ${activeDaysCount}天 · 点格子查看当天明细",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = LuoBiColors.InkMuted,
                     )
                 }
 
-                // 色阶图例
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1205,19 +1337,24 @@ fun StudyHeatmapCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 月份标题行
+            // 月份标题行（首列标起始月，其后在包含每月 1 日的列标示新月份）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 20.dp),
             ) {
-                var lastMonth = -1
                 for (col in 0 until weeks) {
-                    val colDate = startMonday.plusWeeks(col.toLong())
-                    val showMonth = colDate.monthValue != lastMonth
-                    if (showMonth) lastMonth = colDate.monthValue
+                    val weekStart = startMonday.plusWeeks(col.toLong())
+                    val weekEnd = weekStart.plusDays(6)
+                    val label = when {
+                        col == 0 -> "${weekStart.monthValue}月"
+                        weekStart.dayOfMonth == 1 -> "${weekStart.monthValue}月"
+                        weekStart.monthValue != weekEnd.monthValue && !weekEnd.withDayOfMonth(1).isAfter(today) ->
+                            "${weekEnd.monthValue}月"
+                        else -> ""
+                    }
                     Text(
-                        text = if (showMonth) "${colDate.monthValue}月" else "",
+                        text = label,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = LuoBiColors.InkMuted,
                         maxLines = 1,
@@ -1228,7 +1365,6 @@ fun StudyHeatmapCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // 左侧星期标签 + 12×7 热力网格
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1236,7 +1372,7 @@ fun StudyHeatmapCard(
                 Column(
                     modifier = Modifier
                         .width(20.dp)
-                        .height(136.dp),
+                        .height(138.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     listOf("一", "", "三", "", "五", "", "日").forEach { w ->
@@ -1251,13 +1387,22 @@ fun StudyHeatmapCard(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(136.dp)
+                        .height(138.dp)
                         .pointerInput(startMonday, today) {
                             detectTapGestures { offset ->
-                                val colW = size.width.toFloat() / weeks
-                                val rowH = size.height.toFloat() / 7f
-                                val col = (offset.x / colW).toInt().coerceIn(0, weeks - 1)
-                                val row = (offset.y / rowH).toInt().coerceIn(0, 6)
+                                val gap = 4.dp.toPx()
+                                val cellW = (size.width - gap * (weeks - 1)) / weeks
+                                val cellH = (size.height - gap * 6) / 7f
+                                val cellSize = minOf(cellW, cellH)
+                                val stepX = (size.width - cellSize) / (weeks - 1).coerceAtLeast(1)
+                                val stepY = (size.height - cellSize) / 6f
+
+                                val col = ((offset.x - cellSize / 2f) / stepX)
+                                    .roundToInt()
+                                    .coerceIn(0, weeks - 1)
+                                val row = ((offset.y - cellSize / 2f) / stepY)
+                                    .roundToInt()
+                                    .coerceIn(0, 6)
                                 val tappedDate = startMonday.plusDays((col * 7 + row).toLong())
                                 if (!tappedDate.isAfter(today)) {
                                     haptic.confirm()
@@ -1282,7 +1427,6 @@ fun StudyHeatmapCard(
                                 val cellDate = startMonday.plusDays((col * 7 + row).toLong())
                                 if (cellDate.isAfter(today)) continue
 
-                                // 对角波纹淡入（先缩放平滑展开 + 透明度上升）
                                 val waveDelay = ((col + row).toFloat() / maxWave) * 0.55f
                                 val localP = ((master - waveDelay) / 0.45f).coerceIn(0f, 1f)
                                 if (localP <= 0.01f) continue
@@ -1320,7 +1464,6 @@ fun StudyHeatmapCard(
             HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.7f))
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 当天明细面板（点击热力图格子后平滑切换）
             val daySessions = sessionsByDay[selectedDate.toEpochDay()].orEmpty()
             AnimatedContent(
                 targetState = selectedDate to daySessions,

@@ -140,13 +140,18 @@ fun SettingsBottomSheet(
                         color = LuoBiColors.InkPrimary,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val currentGoalText = if (prefs.dailyGoalMinutes % 60 == 0) {
+                        "${prefs.dailyGoalMinutes / 60}小时"
+                    } else {
+                        "${prefs.dailyGoalMinutes / 60}时${prefs.dailyGoalMinutes % 60}分"
+                    }
                     Text(
-                        text = "决定首页进度环的满环时长（当前 ${prefs.dailyGoalMinutes / 60} 小时 ${prefs.dailyGoalMinutes % 60} 分）",
+                        text = "决定首页进度环的满环时长（当前 $currentGoalText）",
                         style = MaterialTheme.typography.labelMedium,
                         color = LuoBiColors.InkSecondary,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    val presets = listOf(120 to "2 小时", 180 to "3 小时", 240 to "4 小时", 360 to "6 小时", 480 to "8 小时")
+                    val presets = listOf(120 to "2小时", 180 to "3小时", 240 to "4小时", 360 to "6小时", 480 to "8小时")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

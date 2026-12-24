@@ -60,8 +60,6 @@ import com.luobi.app.ui.timer.FocusTimerScreen
 import com.luobi.app.ui.today.TodayScreen
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZoneId
 
 enum class OverlayScreen {
     NONE,
@@ -261,22 +259,18 @@ fun LuoBiAppRoot(
                     onDeleteSparkNote = { noteId ->
                         scope.launch { repository.deleteSparkNote(noteId) }
                     },
+                    onRestoreSparkNote = { restored ->
+                        scope.launch { repository.restoreSparkNote(restored) }
+                    },
                     onAddManualSession = { subjectId, date, hour, minute, durationMin, note ->
                         scope.launch {
-                            val zone = ZoneId.systemDefault()
-                            val startMs = date.atTime(LocalTime.of(hour, minute))
-                                .atZone(zone)
-                                .toInstant()
-                                .toEpochMilli()
-                            val durSec = durationMin * 60L
-                            repository.recordStudySession(
+                            repository.recordManualStudySession(
                                 subjectId = subjectId,
-                                startTimeMillis = startMs,
-                                endTimeMillis = startMs + durSec * 1000L,
-                                durationSeconds = durSec,
+                                date = date,
+                                startHour = hour,
+                                startMinute = minute,
+                                durationMinutes = durationMin,
                                 note = note,
-                                isManualEntry = true,
-                                dateOverride = date,
                             )
                         }
                     },

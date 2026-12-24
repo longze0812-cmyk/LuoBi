@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +56,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,10 +104,9 @@ import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.tabular
-import java.time.Instant
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
-import java.time.ZoneId
 
 @Composable
 fun FocusTimerScreen(
@@ -123,6 +129,7 @@ fun FocusTimerScreen(
     onDiscardTimer: () -> Unit,
     onAddSparkNote: (content: String) -> Unit,
     onDeleteSparkNote: (Long) -> Unit,
+    onRestoreSparkNote: (DailyNoteEntity) -> Unit,
     onAddManualSession: (
         subjectId: Long,
         date: LocalDate,
@@ -556,7 +563,7 @@ fun FocusTimerScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             val subText = when (timerState.status) {
                                 TimerStatus.IDLE -> "今日该科 ${formatDurationCompact(todaySubjectSeconds)}"
-                                TimerStatus.RUNNING -> "单调时钟校时 · 息屏准确不丢"
+                                TimerStatus.RUNNING -> "后台或息屏仍准确计时"
                                 TimerStatus.PAUSED -> "已累计 ${formatDurationHuman(timerState.elapsedSeconds)}"
                                 TimerStatus.COMPLETED -> "点击下方落笔存档"
                             }
@@ -887,6 +894,7 @@ fun FocusTimerScreen(
                 onAddSparkNote(content)
             },
             onDeleteNote = onDeleteSparkNote,
+            onRestoreNote = onRestoreSparkNote,
         )
     }
 
@@ -1169,8 +1177,11 @@ private fun SparkNoteBottomSheet(
     onDismiss: () -> Unit,
     onAddNote: (String) -> Unit,
     onDeleteNote: (Long) -> Unit,
+    onRestoreNote: (DailyNoteEntity) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var content by remember { mutableStateOf("") }
 
     ModalBottomSheet(
@@ -1179,117 +1190,166 @@ private fun SparkNoteBottomSheet(
         containerColor = LuoBiColors.PaperBackground,
         dragHandle = null,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .navigationBarsPadding(),
         ) {
-            Text(
-                text = "闪念速记",
-                style = MaterialTheme.typography.titleLarge,
-                color = LuoBiColors.InkPrimary,
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = "计时不受影响，把冒出来的灵感、公式卡点或待查问题随手落笔，自动归入今日记录。",
-                style = MaterialTheme.typography.labelMedium,
-                color = LuoBiColors.InkSecondary,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = {
-                    Text(
-                        text = "例如：中值定理辅助函数构造记得看讲义 P58 例 4",
-                        color = LuoBiColors.InkMuted,
-                    )
-                },
-                minLines = 2,
-                maxLines = 4,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
-                    .luobiPressFeedback(enabled = content.isNotBlank()) {
-                        onAddNote(content.trim())
-                        content = ""
-                    },
-                shape = RoundedCornerShape(12.dp),
-                color = if (content.isNotBlank()) LuoBiColors.AccentPine else LuoBiColors.DividerStroke,
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "记下一笔",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = LuoBiColors.CardIvory,
-                    )
-                }
-            }
-
-            if (todayNotes.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    text = "今日闪念（${todayNotes.size}）",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = "闪念速记",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = LuoBiColors.InkPrimary,
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "计时不受影响，随手落笔，自动归入今日记录。",
+                    style = MaterialTheme.typography.labelMedium,
                     color = LuoBiColors.InkSecondary,
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    todayNotes.take(5).forEach { note ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            text = "记下冒出的灵感、公式卡点或待查问题",
+                            color = LuoBiColors.InkMuted,
+                        )
+                    },
+                    minLines = 2,
+                    maxLines = 4,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = LuoBiColors.AccentPine,
+                        unfocusedBorderColor = LuoBiColors.DividerStroke,
+                        focusedContainerColor = LuoBiColors.CardIvory,
+                        unfocusedContainerColor = LuoBiColors.CardIvory,
+                    ),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .luobiPressFeedback(enabled = content.isNotBlank()) {
+                            onAddNote(content.trim())
+                            content = ""
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (content.isNotBlank()) LuoBiColors.AccentPine else LuoBiColors.DividerStroke,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "记下一笔",
+                            style = MaterialTheme.typography.labelLarge,
                             color = LuoBiColors.CardIvory,
-                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.Top,
+                        )
+                    }
+                }
+
+                if (todayNotes.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "今日闪念（${todayNotes.size}）",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = LuoBiColors.InkSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        todayNotes.take(5).forEach { note ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = LuoBiColors.CardIvory,
+                                border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = note.content,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = LuoBiColors.InkPrimary,
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = formatTimeHm(note.createdAtMillis),
-                                        style = MaterialTheme.typography.labelSmall.tabular(),
-                                        color = LuoBiColors.InkMuted,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteNote(note.id) },
-                                    modifier = Modifier.size(28.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.Top,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = "删除闪念",
-                                        tint = LuoBiColors.InkMuted,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = note.content,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = LuoBiColors.InkPrimary,
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = formatTimeHm(note.createdAtMillis),
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = LuoBiColors.InkMuted,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val deleted = note
+                                            onDeleteNote(deleted.id)
+                                            scope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                val result = snackbarHostState.showSnackbar(
+                                                    message = "已删除一条闪念",
+                                                    actionLabel = "撤销",
+                                                    duration = SnackbarDuration.Short,
+                                                )
+                                                if (result == SnackbarResult.ActionPerformed) {
+                                                    onRestoreNote(deleted)
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "删除闪念",
+                                            tint = LuoBiColors.InkMuted,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(14.dp))
             }
-            Spacer(modifier = Modifier.height(10.dp))
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) { data ->
+                Snackbar(
+                    containerColor = LuoBiColors.InkPrimary,
+                    shape = RoundedCornerShape(12.dp),
+                    action = data.visuals.actionLabel?.let { actionLabel ->
+                        {
+                            TextButton(onClick = { data.performAction() }) {
+                                Text(
+                                    text = actionLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color(0xFFD5E6DC),
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LuoBiColors.CardIvory,
+                    )
+                }
+            }
         }
     }
 }
@@ -1396,6 +1456,7 @@ private fun ManualBackfillBottomSheet(
     ) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val subjectListState = rememberLazyListState()
     val today = remember { LocalDate.now() }
     val nowTime = remember { LocalTime.now() }
 
@@ -1407,6 +1468,17 @@ private fun ManualBackfillBottomSheet(
     var note by remember { mutableStateOf("") }
 
     val durationMinutes = durationMinutesText.toIntOrNull() ?: 0
+    val selectedSubject = subjects.firstOrNull { it.id == selectedSubjectId }
+    val crossesMidnight = (startHour * 60 + startMinute + durationMinutes) > 24 * 60
+    val nextDayAfterSelected = selectedDate.plusDays(1)
+
+    // 打开补录抽屉时自动滚到当前默认选中科目，一眼看清记在哪个科目下
+    LaunchedEffect(subjects, defaultSubjectId) {
+        val targetIdx = subjects.indexOfFirst { it.id == defaultSubjectId }
+        if (targetIdx >= 0) {
+            subjectListState.scrollToItem(index = targetIdx)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1434,9 +1506,26 @@ private fun ManualBackfillBottomSheet(
             )
 
             Spacer(modifier = Modifier.height(14.dp))
-            Text("选择科目", style = MaterialTheme.typography.labelLarge, color = LuoBiColors.InkSecondary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("选择科目", style = MaterialTheme.typography.labelLarge, color = LuoBiColors.InkSecondary)
+                if (selectedSubject != null) {
+                    Text(
+                        text = "当前：${selectedSubject.name}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LuoBiColors.AccentPine,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                state = subjectListState,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 items(subjects, key = { it.id }) { subject ->
                     val opt = subjectColorOptionOf(subject.colorId)
                     val selected = selectedSubjectId == subject.id
@@ -1604,6 +1693,18 @@ private fun ManualBackfillBottomSheet(
             )
 
             Spacer(modifier = Modifier.height(10.dp))
+            if (crossesMidnight && durationMinutes in 1..600) {
+                Text(
+                    text = if (!nextDayAfterSelected.isAfter(today)) {
+                        "跨零点时段将按 00:00 自动拆分计入 ${formatShortChineseDate(selectedDate)} 与 ${formatShortChineseDate(nextDayAfterSelected)}"
+                    } else {
+                        "跨零点部分为明日，本次将整笔归入 ${formatShortChineseDate(selectedDate)}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LuoBiColors.AccentPine,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },

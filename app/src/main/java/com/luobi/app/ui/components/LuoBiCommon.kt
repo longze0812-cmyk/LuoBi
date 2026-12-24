@@ -49,8 +49,8 @@ fun InkStrikethroughText(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Ellipsis,
-    strokeColor: Color = color.copy(alpha = 0.75f),
-    strokeWidth: Dp = 1.4.dp,
+    strokeColor: Color = color.copy(alpha = 0.86f),
+    strokeWidth: Dp = 1.5.dp,
 ) {
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
@@ -116,15 +116,15 @@ fun formatShortChineseDate(date: LocalDate): String {
 
 fun formatDurationHuman(totalSeconds: Long): String {
     val safeSec = totalSeconds.coerceAtLeast(0L)
-    if (safeSec == 0L) return "0 分钟"
-    if (safeSec < 60L) return "${safeSec} 秒"
+    if (safeSec == 0L) return "0分钟"
+    if (safeSec < 60L) return "${safeSec}秒"
     val totalMinutes = safeSec / 60L
     val hours = totalMinutes / 60L
     val mins = totalMinutes % 60L
     return when {
-        hours == 0L -> "${mins} 分钟"
-        mins == 0L -> "${hours} 小时"
-        else -> "${hours} 时 ${mins} 分"
+        hours == 0L -> "${mins}分钟"
+        mins == 0L -> "${hours}小时"
+        else -> "${hours}时${mins}分"
     }
 }
 
@@ -137,9 +137,29 @@ fun formatDurationCompact(totalSeconds: Long): String {
     val mins = totalMinutes % 60L
     return when {
         hours == 0L -> "${mins}分"
-        mins == 0L -> "${hours}时"
+        mins == 0L -> "${hours}小时"
         else -> "${hours}时${mins}分"
     }
+}
+
+/**
+ * 最大余数法（Hamilton Method）：保证所有非空分科占比整数之和严格等于 100%。
+ */
+fun computeLargestRemainderPercents(values: List<Long>): List<Int> {
+    if (values.isEmpty()) return emptyList()
+    val total = values.sum()
+    if (total <= 0L) return List(values.size) { 0 }
+    val exact = values.map { it.toDouble() * 100.0 / total.toDouble() }
+    val floors = exact.map { kotlin.math.floor(it).toInt() }.toMutableList()
+    var remainder = 100 - floors.sum()
+    val sortedIndices = exact.indices.sortedByDescending { exact[it] - floors[it] }
+    var cursor = 0
+    while (remainder > 0 && sortedIndices.isNotEmpty()) {
+        floors[sortedIndices[cursor % sortedIndices.size]] += 1
+        remainder--
+        cursor++
+    }
+    return floors
 }
 
 fun formatTimerClock(totalSeconds: Long): String {

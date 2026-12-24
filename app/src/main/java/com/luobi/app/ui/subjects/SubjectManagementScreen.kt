@@ -1134,11 +1134,11 @@ private fun StageGroupNameDialog(
 
 private fun buildGoalSummary(dailyMin: Int, weeklyMin: Int): String? {
     val parts = buildList {
-        if (dailyMin > 0) add("日目标 ${dailyMin} 分")
+        if (dailyMin > 0) add("日目标 ${dailyMin}分")
         if (weeklyMin > 0) {
             val h = weeklyMin / 60
             val m = weeklyMin % 60
-            add(if (m == 0) "周目标 ${h} 时" else "周目标 ${h} 时 ${m} 分")
+            add(if (m == 0) "周目标 ${h}小时" else "周目标 ${h}时${m}分")
         }
     }
     return if (parts.isEmpty()) null else parts.joinToString(" · ")

@@ -47,6 +47,7 @@ import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.SubjectGroupEntity
 import com.luobi.app.ui.components.EmptyIllustrationKind
 import com.luobi.app.ui.components.LuoBiEmptyIllustration
+import com.luobi.app.ui.components.computeLargestRemainderPercents
 import com.luobi.app.ui.components.formatShortChineseDate
 import com.luobi.app.ui.components.subjectColorOptionOf
 import com.luobi.app.ui.motion.LuoBiMotion
@@ -152,49 +153,53 @@ fun AnalyticsScreen(
         rangeSessions.filter { it.durationSeconds > 0L }.map { it.dateEpochDay }.distinct().size
     }
 
-    // 分科聚合
+    // 分科聚合（百分比采用最大余数法严格凑满 100%）
     val subjectItems = remember(rangeSessions, allSubjectsMap, totalSeconds) {
         if (rangeSessions.isEmpty() || totalSeconds <= 0L) {
             emptyList()
         } else {
-            rangeSessions
+            val grouped = rangeSessions
                 .groupBy { it.subjectId }
-                .map { (subjectId, list) ->
-                    val subj = allSubjectsMap[subjectId]
-                    val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
-                    val sec = list.sumOf { it.durationSeconds }
-                    SubjectDurationItem(
-                        subjectId = subjectId,
-                        subjectName = subj?.name ?: "已删除科目",
-                        color = opt?.color ?: LuoBiColors.AccentPine,
-                        softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
-                        totalSeconds = sec,
-                        share = (sec.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f),
-                    )
-                }
-                .sortedByDescending { it.totalSeconds }
+                .map { (subjectId, list) -> subjectId to list.sumOf { it.durationSeconds } }
+                .sortedByDescending { it.second }
+            val percents = computeLargestRemainderPercents(grouped.map { it.second })
+            grouped.mapIndexed { idx, (subjectId, sec) ->
+                val subj = allSubjectsMap[subjectId]
+                val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
+                SubjectDurationItem(
+                    subjectId = subjectId,
+                    subjectName = subj?.name ?: "已删除科目",
+                    color = opt?.color ?: LuoBiColors.AccentPine,
+                    softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
+                    totalSeconds = sec,
+                    share = (sec.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f),
+                    percentInt = percents[idx],
+                )
+            }
         }
     }
 
-    // 堆叠柱状数据（周：7 天；月：按周分段或近 7 天；全部：近 6 周）
+    // 堆叠柱状数据（周：7 天；月：按周分段；全部：近 6 周）
     val stackedColumns = remember(rangeSessions, selectedRange, rangeStart, rangeEnd, allSubjectsMap, today) {
         fun buildSegments(list: List<StudySessionEntity>): List<SubjectDurationItem> {
             val sum = list.sumOf { it.durationSeconds }.coerceAtLeast(1L)
-            return list.groupBy { it.subjectId }
-                .map { (subjId, items) ->
-                    val subj = allSubjectsMap[subjId]
-                    val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
-                    val sec = items.sumOf { it.durationSeconds }
-                    SubjectDurationItem(
-                        subjectId = subjId,
-                        subjectName = subj?.name ?: "科目",
-                        color = opt?.color ?: LuoBiColors.AccentPine,
-                        softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
-                        totalSeconds = sec,
-                        share = sec.toFloat() / sum.toFloat(),
-                    )
-                }
-                .sortedByDescending { it.totalSeconds }
+            val grouped = list.groupBy { it.subjectId }
+                .map { (subjId, items) -> subjId to items.sumOf { it.durationSeconds } }
+                .sortedByDescending { it.second }
+            val percents = computeLargestRemainderPercents(grouped.map { it.second })
+            return grouped.mapIndexed { idx, (subjId, sec) ->
+                val subj = allSubjectsMap[subjId]
+                val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
+                SubjectDurationItem(
+                    subjectId = subjId,
+                    subjectName = subj?.name ?: "科目",
+                    color = opt?.color ?: LuoBiColors.AccentPine,
+                    softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
+                    totalSeconds = sec,
+                    share = sec.toFloat() / sum.toFloat(),
+                    percentInt = percents[idx],
+                )
+            }
         }
 
         when (selectedRange) {
@@ -640,6 +645,7 @@ fun AnalyticsScreen(
                 StudyHeatmapCard(
                     sessions = stageFilteredSessions,
                     allSubjectsMap = allSubjectsMap,
+                    today = today,
                     filterKey = stageFilterKey,
                     hapticsEnabled = hapticsEnabled,
                 )

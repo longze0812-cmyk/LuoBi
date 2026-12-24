@@ -227,6 +227,70 @@ class LuoBiRepository(
         )
     }
 
+    suspend fun recordManualStudySession(
+        subjectId: Long,
+        date: LocalDate,
+        startHour: Int,
+        startMinute: Int,
+        durationMinutes: Int,
+        note: String = "",
+    ) {
+        val zone = ZoneId.systemDefault()
+        val startZdt = date.atTime(LocalTime.of(startHour, startMinute)).atZone(zone)
+        val endZdt = startZdt.plusMinutes(durationMinutes.toLong())
+        val startMs = startZdt.toInstant().toEpochMilli()
+        val endMs = endZdt.toInstant().toEpochMilli()
+        val totalSeconds = (durationMinutes * 60L).coerceAtLeast(60L)
+
+        val nextDate = date.plusDays(1)
+        val midnightMs = nextDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        val crossesMidnight = endMs > midnightMs
+        val today = LocalDate.now()
+
+        if (crossesMidnight && !nextDate.isAfter(today)) {
+            // 跨零点且次日不超过今天：按 00:00 边界拆分为两笔记录，日/周/热力图归日更准确
+            val firstSec = ((midnightMs - startMs) / 1000L).coerceAtLeast(1L)
+            val secondSec = ((endMs - midnightMs) / 1000L).coerceAtLeast(1L)
+            database.withTransaction {
+                sessionDao.insertSession(
+                    StudySessionEntity(
+                        subjectId = subjectId,
+                        dateEpochDay = date.toEpochDay(),
+                        startTimeMillis = startMs,
+                        endTimeMillis = midnightMs,
+                        durationSeconds = firstSec,
+                        note = note.trim(),
+                        isManualEntry = true,
+                    ),
+                )
+                sessionDao.insertSession(
+                    StudySessionEntity(
+                        subjectId = subjectId,
+                        dateEpochDay = nextDate.toEpochDay(),
+                        startTimeMillis = midnightMs,
+                        endTimeMillis = endMs,
+                        durationSeconds = secondSec,
+                        note = note.trim(),
+                        isManualEntry = true,
+                    ),
+                )
+            }
+        } else {
+            // 未跨零点，或次日为未来日期（不写入未来日期以免污染热力图）：整笔归入起始日期
+            sessionDao.insertSession(
+                StudySessionEntity(
+                    subjectId = subjectId,
+                    dateEpochDay = date.toEpochDay(),
+                    startTimeMillis = startMs,
+                    endTimeMillis = endMs,
+                    durationSeconds = totalSeconds,
+                    note = note.trim(),
+                    isManualEntry = true,
+                ),
+            )
+        }
+    }
+
     suspend fun updateStudySession(session: StudySessionEntity) {
         sessionDao.updateSession(session.copy(note = session.note.trim()))
     }
@@ -304,6 +368,10 @@ class LuoBiRepository(
 
     suspend fun deleteSparkNote(noteId: Long) {
         todayDao.deleteNoteById(noteId)
+    }
+
+    suspend fun restoreSparkNote(note: DailyNoteEntity): Long {
+        return todayDao.insertNote(note.copy(id = 0))
     }
 
     // --- Demo Data Management ---

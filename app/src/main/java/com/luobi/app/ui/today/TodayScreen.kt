@@ -743,7 +743,7 @@ private fun FocusHeroCard(
     val hours = focusedMinutes / 60
     val minutes = focusedMinutes % 60
     val goalLabel = if (goalMinutes % 60 == 0) {
-        "${goalMinutes / 60}时"
+        "${goalMinutes / 60}小时"
     } else {
         "${goalMinutes / 60}时${goalMinutes % 60}分"
     }
@@ -825,7 +825,7 @@ private fun FocusHeroCard(
                     }
                     Spacer(modifier = Modifier.height(1.dp))
                     Text(
-                        text = "目标 $goalLabel · 连续 $streakDays 天",
+                        text = "目标 $goalLabel · 连续 ${streakDays}天",
                         style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 10.sp),
                         color = LuoBiColors.InkMuted,
                         maxLines = 1,
