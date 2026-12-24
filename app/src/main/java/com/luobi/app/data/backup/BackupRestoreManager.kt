@@ -35,6 +35,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -122,6 +123,19 @@ class BackupRestoreManager(
                 .atZone(ZoneId.systemDefault())
                 .toLocalDateTime()
                 .format(displayTimeFormatter)
+        }
+
+        /**
+         * 循环读满指定字节数组（或直至流结束），避免 ZipInputStream 分块返回不足字节导致误报损坏。
+         */
+        internal fun readUpTo(input: InputStream, buffer: ByteArray): Int {
+            var total = 0
+            while (total < buffer.size) {
+                val n = input.read(buffer, total, buffer.size - total)
+                if (n < 0) break
+                total += n
+            }
+            return total
         }
     }
 
@@ -292,7 +306,7 @@ class BackupRestoreManager(
                         }
                         name == ENTRY_DB -> {
                             val header = ByteArray(16)
-                            val read = zis.read(header)
+                            val read = readUpTo(zis, header)
                             if (read == 16 && String(header, Charsets.US_ASCII) == "SQLite format 3\u0000") {
                                 hasValidSqliteHeader = true
                             }

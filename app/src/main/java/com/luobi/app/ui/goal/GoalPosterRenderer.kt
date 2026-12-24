@@ -70,10 +70,10 @@ data class GoalPosterSpec(
 
     fun targetDateBadgeLabel(): String {
         val dateStr = targetDate.format(DATE_DOT_FMT)
-        return if (targetDate == today) {
-            "目标日 $dateStr · 就是今天"
-        } else {
-            "目标日  $dateStr"
+        return when {
+            targetDate == today -> "目标日 $dateStr · 就是今天"
+            targetDate.isBefore(today) -> "目标日 $dateStr · 已达成日"
+            else -> "目标日  $dateStr"
         }
     }
 
@@ -120,8 +120,10 @@ object GoalPosterRenderer {
             return@withContext PosterSaveResult(false, errorMessage = "生成倒计时海报失败，请重试")
         }
 
+        val nowMillis = System.currentTimeMillis()
+        val nowSeconds = nowMillis / 1000L
         val safeTitle = spec.title.trim().replace(Regex("""[\\/:*?"<>|\s]+"""), "").take(12).ifBlank { "目标" }
-        val fileName = "落笔倒计时_${safeTitle}_${spec.today.format(fileStampFormatter)}_${System.currentTimeMillis() % 10000}.jpg"
+        val fileName = "落笔倒计时_${safeTitle}_${spec.today.format(fileStampFormatter)}_${nowMillis % 10000}.jpg"
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -129,6 +131,9 @@ object GoalPosterRenderer {
                     put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                     put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LuoBi")
+                    put(MediaStore.Images.Media.DATE_TAKEN, nowMillis)
+                    put(MediaStore.Images.Media.DATE_ADDED, nowSeconds)
+                    put(MediaStore.Images.Media.DATE_MODIFIED, nowSeconds)
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver

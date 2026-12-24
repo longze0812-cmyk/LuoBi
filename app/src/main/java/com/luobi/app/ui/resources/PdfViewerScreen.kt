@@ -8,8 +8,11 @@ import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,13 +71,16 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.luobi.app.data.local.LocalResourceManager
 import com.luobi.app.data.local.ResourceItemEntity
@@ -137,7 +143,27 @@ fun PdfViewerScreen(
     // 缩放和平移状态（1f 时正常上下滚页；>1f 时支持平滑拖拽查看细节）
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var showJumpDialog by remember { mutableStateOf(false) }
+
+    fun clampPan(raw: Offset, scale: Float): Offset {
+        if (scale <= 1.01f || viewportSize.width <= 0 || viewportSize.height <= 0) return Offset.Zero
+        val maxX = (viewportSize.width * (scale - 1f)) / 2f
+        val maxY = (viewportSize.height * (scale - 1f)) / 2f
+        return Offset(
+            x = raw.x.coerceIn(-maxX, maxX),
+            y = raw.y.coerceIn(-maxY, maxY),
+        )
+    }
+
+    fun openExternalPdfWithFeedback() {
+        haptic.confirm()
+        if (!LocalResourceManager.openWithExternalApp(context, item.localRelativePath, item.type)) {
+            scope.launch {
+                snackbarHostState.showSnackbar("手机暂未安装外部 PDF 软件，可继续使用内置阅览器，或安装 WPS / PDF 阅读器后重试")
+            }
+        }
+    }
 
     LaunchedEffect(item.localRelativePath) {
         isLoading = true
@@ -250,14 +276,7 @@ fun PdfViewerScreen(
                 Spacer(modifier = Modifier.width(6.dp))
 
                 Surface(
-                    modifier = Modifier.luobiPressFeedback {
-                        haptic.confirm()
-                        if (!LocalResourceManager.openWithExternalApp(context, item.localRelativePath, item.type)) {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("手机暂未安装外部 PDF 软件，可继续使用内置阅览器，或安装 WPS / PDF 阅读器后重试")
-                            }
-                        }
-                    },
+                    modifier = Modifier.luobiPressFeedback { openExternalPdfWithFeedback() },
                     shape = RoundedCornerShape(999.dp),
                     color = LuoBiColors.AccentPineSoft,
                     border = BorderStroke(1.dp, LuoBiColors.AccentPine.copy(alpha = 0.4f)),
@@ -285,12 +304,13 @@ fun PdfViewerScreen(
 
             HorizontalDivider(color = LuoBiColors.DividerStroke)
 
-            // 主阅览画布
+            // 主阅览画布（1.0x 下把单指上下滑动完整交给 LazyColumn，双指缩放与放大平移互不打架）
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
+                    .onSizeChanged { viewportSize = it }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onDoubleTap = {
@@ -299,24 +319,28 @@ fun PdfViewerScreen(
                                     panOffset = Offset.Zero
                                 } else {
                                     zoomScale = 2.0f
+                                    panOffset = clampPan(panOffset, 2.0f)
                                 }
                             },
                         )
                     }
                     .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (zoomScale * zoom).coerceIn(1f, 3.5f)
-                            zoomScale = nextScale
-                            panOffset = if (nextScale <= 1.01f) {
-                                Offset.Zero
-                            } else {
-                                val maxX = (size.width * (nextScale - 1f)) / 2f
-                                val maxY = (size.height * (nextScale - 1f)) / 2f
-                                Offset(
-                                    x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
-                                    y = (panOffset.y + pan.y).coerceIn(-maxY, maxY),
-                                )
-                            }
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            do {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2 || zoomScale > 1.01f) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val nextScale = (zoomScale * zoomChange).coerceIn(1f, 3.5f)
+                                    zoomScale = nextScale
+                                    panOffset = clampPan(panOffset + panChange, nextScale)
+                                    if (pressedCount >= 2 || (zoomScale > 1.01f && panChange != Offset.Zero)) {
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     },
             ) {
@@ -342,9 +366,7 @@ fun PdfViewerScreen(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Surface(
-                                modifier = Modifier.luobiPressFeedback {
-                                    LocalResourceManager.openWithExternalApp(context, item.localRelativePath, item.type)
-                                },
+                                modifier = Modifier.luobiPressFeedback { openExternalPdfWithFeedback() },
                                 shape = RoundedCornerShape(12.dp),
                                 color = LuoBiColors.AccentPine,
                             ) {
@@ -408,6 +430,8 @@ fun PdfViewerScreen(
                                 enabled = currentPageIndex > 0,
                                 onClick = {
                                     haptic.confirm()
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
                                     scope.launch { listState.animateScrollToItem((currentPageIndex - 1).coerceAtLeast(0)) }
                                 },
                                 modifier = Modifier.size(44.dp),
@@ -443,6 +467,8 @@ fun PdfViewerScreen(
                                 enabled = currentPageIndex < pageCount - 1,
                                 onClick = {
                                     haptic.confirm()
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
                                     scope.launch { listState.animateScrollToItem((currentPageIndex + 1).coerceAtMost(pageCount - 1)) }
                                 },
                                 modifier = Modifier.size(44.dp),
@@ -461,7 +487,7 @@ fun PdfViewerScreen(
                                 onClick = {
                                     val next = (zoomScale - 0.5f).coerceAtLeast(1f)
                                     zoomScale = next
-                                    if (next <= 1.01f) panOffset = Offset.Zero
+                                    panOffset = clampPan(panOffset, next)
                                 },
                                 modifier = Modifier.size(42.dp),
                             ) {

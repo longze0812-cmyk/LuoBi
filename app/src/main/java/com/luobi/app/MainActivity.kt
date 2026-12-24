@@ -750,7 +750,10 @@ fun LuoBiAppRoot(
                         onLoadStorageStats = { repository.calculateLocalStorageStats() },
                         onCleanCacheAndOrphans = { repository.cleanCacheAndOrphans() },
                         onLoadDemoData = {
-                            scope.launch { repository.loadDemoData() }
+                            scope.launch {
+                                timerController.discard()
+                                repository.loadDemoData()
+                            }
                         },
                         onClearAllData = {
                             scope.launch {

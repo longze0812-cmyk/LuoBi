@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -627,17 +628,18 @@ private fun GoalCountdownCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(92.dp),
+                    .heightIn(min = 92.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 AsyncImage(
                     model = bgFile,
                     contentDescription = "目标倒计时背景照",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.matchParentSize(),
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(
                             Brush.horizontalGradient(
                                 0f to Color(0xFF14120F).copy(alpha = botA),
@@ -648,7 +650,7 @@ private fun GoalCountdownCard(
                 )
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,

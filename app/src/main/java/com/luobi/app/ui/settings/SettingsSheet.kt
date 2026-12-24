@@ -53,7 +53,11 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +80,7 @@ import com.luobi.app.data.repository.AppPreferencesState
 import com.luobi.app.data.repository.LocalStorageStats
 import com.luobi.app.security.BiometricAuthHelper
 import com.luobi.app.security.findFragmentActivity
+import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.resources.VaultChangePassphraseDialog
@@ -129,15 +134,25 @@ fun SettingsScreen(
     val haptic = rememberLuoBiHaptic(enabled = prefs.hapticsEnabled)
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val notifGranted = remember(context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val today = LocalTodayDate.current
+    fun checkNotificationPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+    var notifGranted by remember(context) { mutableStateOf(checkNotificationPermission()) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifGranted = checkNotificationPermission()
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val deviceSupportsBiometric = remember(context) { BiometricAuthHelper.canUseBiometric(context) }
 
@@ -272,7 +287,7 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "完整打包数据库（目标/科目/专注/待办/复盘/卡点/加密私密数据）、全部待办与卡点照片、导入的 PDF/Word 文档及偏好设置；换机后凭同一主口令即可解密还原。",
+                            text = "完整打包数据库（目标/科目/专注/待办/复盘/卡点/加密私密数据）、全部待办/卡点与目标背景照片、导入的 PDF/Word 文档及偏好设置；换机后凭同一主口令即可解密还原。",
                             style = MaterialTheme.typography.labelMedium,
                             color = LuoBiColors.InkSecondary,
                         )
@@ -916,12 +931,15 @@ fun SettingsScreen(
                                     color = LuoBiColors.InkPrimary,
                                 )
                                 val desc = if (primaryGoal != null) {
-                                    val daysLeft = ChronoUnit.DAYS.between(
-                                        LocalDate.now(),
-                                        LocalDate.ofEpochDay(primaryGoal.targetDateEpochDay),
-                                    ).coerceAtLeast(0L)
+                                    val targetDate = LocalDate.ofEpochDay(primaryGoal.targetDateEpochDay)
+                                    val daysLeft = ChronoUnit.DAYS.between(today, targetDate).coerceAtLeast(0L)
+                                    val dayLabel = when {
+                                        targetDate == today -> "就是今天"
+                                        targetDate.isBefore(today) -> "已到目标日"
+                                        else -> "还有 $daysLeft 天"
+                                    }
                                     val bgTag = if (prefs.goalBgPhotoPath.isNotBlank()) " · 已设背景照" else ""
-                                    "${primaryGoal.title} · 还有 $daysLeft 天$bgTag"
+                                    "${primaryGoal.title} · $dayLabel$bgTag"
                                 } else {
                                     "未设定目标，点击进入专属目标页添加"
                                 }

@@ -1,5 +1,6 @@
 package com.luobi.app
 
+import com.luobi.app.data.backup.BackupRestoreManager
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
@@ -22,6 +23,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.InputStream
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -194,6 +196,7 @@ class VaultCryptoAndWeeklyReportTest {
         val pastSpec = futureSpec.copy(targetDate = today.minusDays(5))
         assertEquals("Past target date should clamp cleanly at 0 days", 0, pastSpec.daysRemaining)
         assertTrue(pastSpec.isTodayOrPassed)
+        assertTrue(pastSpec.targetDateBadgeLabel().contains("已达成日"))
 
         val todaySpec = futureSpec.copy(targetDate = today)
         assertEquals(0, todaySpec.daysRemaining)
@@ -202,5 +205,26 @@ class VaultCryptoAndWeeklyReportTest {
         val (lightTop, _, _) = GoalPosterRenderer.scrimAlphasForLevel(0)
         val (darkTop, _, _) = GoalPosterRenderer.scrimAlphasForLevel(2)
         assertTrue("Darker scrim must have higher alpha than light scrim", darkTop > lightTop)
+    }
+
+    @Test
+    fun backupSqliteHeaderReaderHandlesChunkedStreamsReliably() {
+        val raw = "SQLite format 3\u0000extra".toByteArray(Charsets.US_ASCII)
+        // Simulate a ZipInputStream returning only 3 bytes per read() call
+        val chunked = object : InputStream() {
+            var pos = 0
+            override fun read(): Int = if (pos < raw.size) raw[pos++].toInt() and 0xFF else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (pos >= raw.size) return -1
+                val take = minOf(3, len, raw.size - pos)
+                System.arraycopy(raw, pos, b, off, take)
+                pos += take
+                return take
+            }
+        }
+        val header = ByteArray(16)
+        val n = BackupRestoreManager.readUpTo(chunked, header)
+        assertEquals(16, n)
+        assertEquals("SQLite format 3\u0000", String(header, Charsets.US_ASCII))
     }
 }

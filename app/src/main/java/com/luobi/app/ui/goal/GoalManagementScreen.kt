@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -271,17 +272,30 @@ fun GoalManagementScreen(
         }
     }
 
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
+    fun launchCameraCaptureSafely() {
+        try {
             val (file, uri) = LocalPhotoManager.createTempCameraCapture(context)
             pendingCameraFile = file
             pendingCameraUri = uri
             takePictureLauncher.launch(uri)
+        } catch (_: Exception) {
+            LocalPhotoManager.deleteTempCameraFile(pendingCameraFile)
+            pendingCameraFile = null
+            pendingCameraUri = null
+            scope.launch {
+                snackbarHostState.showSnackbar("未能调起系统相机，你可以直接点击「从相册选照片」")
+            }
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            launchCameraCaptureSafely()
         } else {
             scope.launch {
-                snackbarHostState.showSnackbar("未授予相机权限，可直接点击「从相册选背景照」")
+                snackbarHostState.showSnackbar("未授予相机权限，可直接点击「从相册选照片」")
             }
         }
     }
@@ -292,10 +306,7 @@ fun GoalManagementScreen(
             Manifest.permission.CAMERA,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            val (file, uri) = LocalPhotoManager.createTempCameraCapture(context)
-            pendingCameraFile = file
-            pendingCameraUri = uri
-            takePictureLauncher.launch(uri)
+            launchCameraCaptureSafely()
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
@@ -382,7 +393,7 @@ fun GoalManagementScreen(
                 Surface(
                     modifier = Modifier
                         .padding(end = 8.dp)
-                        .luobiPressFeedback(enabled = title.isNotBlank() && !isSavingGoal) {
+                        .luobiPressFeedback(enabled = !isSavingGoal) {
                             triggerSaveAndExit()
                         },
                     shape = RoundedCornerShape(999.dp),
@@ -619,9 +630,15 @@ fun GoalManagementScreen(
                                     .heightIn(min = 44.dp)
                                     .luobiPressFeedback(enabled = !isImportingPhoto) {
                                         haptic.confirm()
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                        )
+                                        try {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                            )
+                                        } catch (_: Exception) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("未能打开系统相册选择器，请稍后重试")
+                                            }
+                                        }
                                     },
                                 shape = RoundedCornerShape(12.dp),
                                 color = LuoBiColors.AccentPineSoft,
@@ -1033,12 +1050,12 @@ fun GoalManagementScreen(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // 底部主保存按钮（>= 50dp 舒适热区）
+                // 底部主保存按钮（>= 50dp 舒适热区；空标题时点按给出友好轻提示）
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
-                        .luobiPressFeedback(enabled = title.isNotBlank() && !isSavingGoal) {
+                        .luobiPressFeedback(enabled = !isSavingGoal) {
                             triggerSaveAndExit()
                         },
                     shape = RoundedCornerShape(14.dp),
@@ -1196,7 +1213,10 @@ fun GoalManagementScreen(
                 TextButton(
                     onClick = {
                         showClearConfirm = false
+                        val temps = newlyImportedPaths.toList()
+                        newlyImportedPaths.clear()
                         scope.launch {
+                            temps.forEach { onDiscardTempPhoto(it) }
                             onClearGoal()
                             onBack()
                         }
@@ -1390,6 +1410,7 @@ private fun GoalPosterPreviewCanvas(
                                 color = secondaryText,
                             )
                             Spacer(modifier = Modifier.width(5.dp))
+                            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
                             Box(
                                 modifier = Modifier
                                     .size(23.dp)
@@ -1406,8 +1427,8 @@ private fun GoalPosterPreviewCanvas(
                                 Text(
                                     text = "落\n笔",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 7.5.sp,
-                                        lineHeight = 8.2.sp,
+                                        fontSize = (7.5f / fontScale).sp,
+                                        lineHeight = (8.2f / fontScale).sp,
                                     ),
                                     color = Color(0xFFFFFDF9),
                                     fontWeight = FontWeight.Bold,
@@ -1444,19 +1465,20 @@ private fun HomeGoalMiniPreviewStrip(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(74.dp)
+            .heightIn(min = 74.dp)
             .clip(RoundedCornerShape(14.dp))
             .border(0.8.dp, LuoBiColors.InkPrimary.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
             model = bgFile,
             contentDescription = "首页卡片效果预览",
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.matchParentSize(),
         )
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .background(
                     Brush.horizontalGradient(
                         0f to Color(0xFF14120F).copy(alpha = botA),
@@ -1467,7 +1489,7 @@ private fun HomeGoalMiniPreviewStrip(
         )
         Row(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,

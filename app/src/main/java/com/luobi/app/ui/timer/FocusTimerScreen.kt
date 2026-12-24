@@ -67,7 +67,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -185,17 +189,24 @@ fun FocusTimerScreen(
         recentSessions.count { it.dateEpochDay == todayEpoch }
     }
 
-    var notifPermissionGranted by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            },
-        )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    fun checkNotificationPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+    var notifPermissionGranted by remember { mutableStateOf(checkNotificationPermission()) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifPermissionGranted = checkNotificationPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var showCustomMinutesDialog by remember { mutableStateOf(false) }
@@ -374,14 +385,6 @@ fun FocusTimerScreen(
                             Surface(
                                 modifier = Modifier.luobiPressFeedback {
                                     onRequestNotificationPermission()
-                                    notifPermissionGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.POST_NOTIFICATIONS,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                    } else {
-                                        true
-                                    }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 color = LuoBiColors.AccentPine,
@@ -566,15 +569,20 @@ fun FocusTimerScreen(
                                 },
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            // 等宽数字（tabular），跳动零抖动
+                            // 等宽数字（tabular），超过 1 小时自动微缩字号且单行不折行，绝不贴圆环边线
+                            val clockText = formatTimerClock(timerState.displaySeconds)
+                            val clockFontSize = if (clockText.length > 5) 36.sp else 46.sp
+                            val clockLineHeight = if (clockText.length > 5) 42.sp else 52.sp
                             Text(
-                                text = formatTimerClock(timerState.displaySeconds),
+                                text = clockText,
                                 style = MaterialTheme.typography.displayLarge.tabular().copy(
-                                    fontSize = 46.sp,
-                                    lineHeight = 52.sp,
+                                    fontSize = clockFontSize,
+                                    lineHeight = clockLineHeight,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
                                 color = LuoBiColors.InkPrimary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             val subText = when (timerState.status) {
