@@ -2,6 +2,7 @@ package com.luobi.app.ui.calendar
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -56,8 +57,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -135,9 +139,9 @@ fun CalendarScheduleTab(
     onConvertNoteToTodo: (DailyNoteEntity) -> Unit,
     onConvertNoteToStuckPoint: (DailyNoteEntity) -> Unit,
     onDeleteSparkNote: (DailyNoteEntity) -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
+    val reduceMotion = rememberReduceMotion()
     val today = remember { LocalDate.now() }
 
     var gridMode by remember { mutableStateOf(CalendarGridMode.MONTH) }
@@ -150,33 +154,40 @@ fun CalendarScheduleTab(
         allPhotos.filter { it.todoId != null }.groupBy { it.todoId!! }
     }
 
-    // 汇总每天状态微标（一次遍历，零重复开销）
-    val signalsByDay = remember(allSessions, allTodos, photosByTodoId, allDailyReviews) {
-        val map = HashMap<Long, DayCellSignals>()
-        allSessions.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
-            val mins = list.sumOf { it.durationSeconds } / 60L
-            if (mins > 0L) {
-                map[epoch] = (map[epoch] ?: DayCellSignals()).copy(focusMinutes = mins)
+    // 汇总每天状态微标（放到 Dispatchers.Default 避免首次进入日历卡住主线程）
+    val signalsByDay by produceState<Map<Long, DayCellSignals>>(
+        initialValue = emptyMap(),
+        key1 = allSessions,
+        key2 = allTodos,
+        key3 = Pair(photosByTodoId, allDailyReviews),
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val map = HashMap<Long, DayCellSignals>()
+            allSessions.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
+                val mins = list.sumOf { it.durationSeconds } / 60L
+                if (mins > 0L) {
+                    map[epoch] = (map[epoch] ?: DayCellSignals()).copy(focusMinutes = mins)
+                }
             }
-        }
-        allTodos.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
-            val undone = list.any { !it.isDone }
-            val hasPhoto = list.any { photosByTodoId[it.id].orEmpty().isNotEmpty() }
-            if (undone || hasPhoto) {
-                val cur = map[epoch] ?: DayCellSignals()
-                map[epoch] = cur.copy(
-                    hasUndoneTodo = cur.hasUndoneTodo || undone,
-                    hasPhoto = cur.hasPhoto || hasPhoto,
-                )
+            allTodos.groupBy { it.dateEpochDay }.forEach { (epoch, list) ->
+                val undone = list.any { !it.isDone }
+                val hasPhoto = list.any { photosByTodoId[it.id].orEmpty().isNotEmpty() }
+                if (undone || hasPhoto) {
+                    val cur = map[epoch] ?: DayCellSignals()
+                    map[epoch] = cur.copy(
+                        hasUndoneTodo = cur.hasUndoneTodo || undone,
+                        hasPhoto = cur.hasPhoto || hasPhoto,
+                    )
+                }
             }
-        }
-        allDailyReviews.forEach { rev ->
-            if (!rev.stamp.isNullOrBlank()) {
-                val cur = map[rev.dateEpochDay] ?: DayCellSignals()
-                map[rev.dateEpochDay] = cur.copy(hasReviewStamp = true)
+            allDailyReviews.forEach { rev ->
+                if (!rev.stamp.isNullOrBlank()) {
+                    val cur = map[rev.dateEpochDay] ?: DayCellSignals()
+                    map[rev.dateEpochDay] = cur.copy(hasReviewStamp = true)
+                }
             }
+            map
         }
-        map
     }
 
     val selectedEpoch = selectedDate.toEpochDay()
@@ -220,9 +231,11 @@ fun CalendarScheduleTab(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
     ) {
-        // 1. 日历主体卡（支持月视图 / 周视图 + 快捷今天 + 4 维克制微标）
+        // 1. 日历主体卡（支持月视图 / 周视图丝滑收展 + 快捷今天 + 4 维克制微标）
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(LuoBiMotion.pageSpec(reduceMotion = reduceMotion)),
             shape = RoundedCornerShape(20.dp),
             color = LuoBiColors.CardIvory,
             border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
@@ -506,10 +519,6 @@ fun CalendarScheduleTab(
             CalendarEmptyStateCard(
                 onAddTodo = { onOpenTodoEditor(null, selectedDate) },
                 onStartFocus = { onStartFocusForDate(selectedDate) },
-                onLoadDemoData = {
-                    haptic.confirm()
-                    onLoadDemoData()
-                },
             )
             Spacer(modifier = Modifier.height(28.dp))
             return@Column
@@ -1417,7 +1426,6 @@ fun CalendarTodoItemRow(
 private fun CalendarEmptyStateCard(
     onAddTodo: () -> Unit,
     onStartFocus: () -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1486,15 +1494,6 @@ private fun CalendarEmptyStateCard(
                         )
                     }
                 }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            // 阶段 5 交付前将演示数据快捷入口统一收纳至「设置」中
-            TextButton(onClick = onLoadDemoData) {
-                Text(
-                    text = "或载入演示数据体验完整日程与复盘",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LuoBiColors.AccentPine,
-                )
             }
         }
     }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -83,10 +84,13 @@ import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 内置 PdfRenderer 顺滑阅览器：
@@ -119,8 +123,13 @@ fun PdfViewerScreen(
     var isLoading by remember(item.localRelativePath) { mutableStateOf(true) }
 
     val renderMutex = remember(item.localRelativePath) { Mutex() }
+    val isRendererClosed = remember(item.localRelativePath) { AtomicBoolean(false) }
     val bitmapCache = remember(item.localRelativePath) {
-        object : LruCache<Int, Bitmap>(18 * 1024) { // 18 MB max in KB
+        // 根据进程可用堆动态计算位图缓存上限（8MB ~ 20MB），超大 PDF 翻页自动淘汰防 OOM
+        val maxKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 14L)
+            .toInt()
+            .coerceIn(8 * 1024, 20 * 1024)
+        object : LruCache<Int, Bitmap>(maxKb) {
             override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
         }
     }
@@ -155,17 +164,22 @@ fun PdfViewerScreen(
 
     DisposableEffect(item.localRelativePath) {
         onDispose {
+            isRendererClosed.set(true)
             bitmapCache.evictAll()
-            try {
-                renderer?.close()
-            } catch (_: Exception) {
+            runBlocking {
+                renderMutex.withLock {
+                    try {
+                        renderer?.close()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        pfd?.close()
+                    } catch (_: Exception) {
+                    }
+                    renderer = null
+                    pfd = null
+                }
             }
-            try {
-                pfd?.close()
-            } catch (_: Exception) {
-            }
-            renderer = null
-            pfd = null
         }
     }
 
@@ -236,7 +250,9 @@ fun PdfViewerScreen(
                     modifier = Modifier.luobiPressFeedback {
                         haptic.confirm()
                         if (!LocalResourceManager.openWithExternalApp(context, item.localRelativePath, item.type)) {
-                            scope.launch { snackbarHostState.showSnackbar("未找到可打开 PDF 的外部应用") }
+                            scope.launch {
+                                snackbarHostState.showSnackbar("手机暂未安装外部 PDF 软件，可继续使用内置阅览器，或安装 WPS / PDF 阅读器后重试")
+                            }
                         }
                     },
                     shape = RoundedCornerShape(999.dp),
@@ -360,6 +376,7 @@ fun PdfViewerScreen(
                                     totalPages = pageCount,
                                     renderer = renderer!!,
                                     renderMutex = renderMutex,
+                                    isRendererClosed = isRendererClosed,
                                     cache = bitmapCache,
                                     targetWidthPx = screenWidthPx,
                                 )
@@ -369,7 +386,7 @@ fun PdfViewerScreen(
                 }
             }
 
-            // 底部控制条：页码跳转 + 缩放微调
+            // 底部控制条：页码跳转 + 缩放微调（充足热区与底部手势区安全间距）
             if (pageCount > 0 && loadError == null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -379,7 +396,7 @@ fun PdfViewerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -390,7 +407,7 @@ fun PdfViewerScreen(
                                     haptic.confirm()
                                     scope.launch { listState.animateScrollToItem((currentPageIndex - 1).coerceAtLeast(0)) }
                                 },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     Icons.Outlined.ChevronLeft,
@@ -400,17 +417,23 @@ fun PdfViewerScreen(
                             }
 
                             Surface(
-                                modifier = Modifier.luobiPressFeedback { showJumpDialog = true },
-                                shape = RoundedCornerShape(9.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .luobiPressFeedback { showJumpDialog = true },
+                                shape = RoundedCornerShape(10.dp),
                                 color = LuoBiColors.SecondaryFill,
                                 border = BorderStroke(0.8.dp, LuoBiColors.DividerStroke),
                             ) {
-                                Text(
-                                    text = "第 ${currentPageIndex + 1} / $pageCount 页 · 跳转",
-                                    style = MaterialTheme.typography.labelMedium.tabular(),
-                                    color = LuoBiColors.InkPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = "第 ${currentPageIndex + 1} / $pageCount 页 · 跳转",
+                                        style = MaterialTheme.typography.labelMedium.tabular(),
+                                        color = LuoBiColors.InkPrimary,
+                                    )
+                                }
                             }
 
                             IconButton(
@@ -419,7 +442,7 @@ fun PdfViewerScreen(
                                     haptic.confirm()
                                     scope.launch { listState.animateScrollToItem((currentPageIndex + 1).coerceAtMost(pageCount - 1)) }
                                 },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     Icons.Outlined.ChevronRight,
@@ -437,7 +460,7 @@ fun PdfViewerScreen(
                                     zoomScale = next
                                     if (next <= 1.01f) panOffset = Offset.Zero
                                 },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(42.dp),
                             ) {
                                 Icon(
                                     Icons.Outlined.ZoomOut,
@@ -456,7 +479,7 @@ fun PdfViewerScreen(
                                 onClick = {
                                     zoomScale = (zoomScale + 0.5f).coerceAtMost(3.5f)
                                 },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(42.dp),
                             ) {
                                 Icon(
                                     Icons.Outlined.ZoomIn,
@@ -535,6 +558,7 @@ private fun PdfPageTile(
     totalPages: Int,
     renderer: PdfRenderer,
     renderMutex: Mutex,
+    isRendererClosed: AtomicBoolean,
     cache: LruCache<Int, Bitmap>,
     targetWidthPx: Int,
 ) {
@@ -550,12 +574,31 @@ private fun PdfPageTile(
         }
         val rendered = withContext(Dispatchers.IO) {
             renderMutex.withLock {
+                if (isRendererClosed.get()) return@withLock null
                 try {
                     renderer.openPage(pageIndex).use { page ->
-                        val ratio = page.width.toFloat() / page.height.coerceAtLeast(1).toFloat()
-                        val w = targetWidthPx.coerceAtMost(1400)
-                        val h = (w / ratio).roundToInt().coerceIn(200, 2200)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val ratio = (page.width.toFloat() / page.height.coerceAtLeast(1).toFloat())
+                            .coerceIn(0.35f, 2.8f)
+                        var w = targetWidthPx.coerceAtMost(1320)
+                        var h = (w / ratio).roundToInt().coerceIn(200, 2000)
+                        // 单页像素封顶（约 160 万像素 ≈ 6MB ARGB），防止超大/超长海报页触发 OOM
+                        val maxPixels = 1_600_000.0
+                        val pixels = w.toDouble() * h.toDouble()
+                        if (pixels > maxPixels) {
+                            val scale = sqrt(maxPixels / pixels)
+                            w = (w * scale).roundToInt().coerceAtLeast(240)
+                            h = (h * scale).roundToInt().coerceAtLeast(200)
+                        }
+                        val bmp = try {
+                            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        } catch (_: OutOfMemoryError) {
+                            cache.evictAll()
+                            Bitmap.createBitmap(
+                                (w * 0.65f).roundToInt().coerceAtLeast(240),
+                                (h * 0.65f).roundToInt().coerceAtLeast(200),
+                                Bitmap.Config.RGB_565,
+                            )
+                        }
                         bmp.eraseColor(AndroidColor.WHITE)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         cache.put(pageIndex, bmp)

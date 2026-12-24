@@ -1,6 +1,5 @@
 package com.luobi.app.ui.calendar
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -49,10 +48,9 @@ import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.data.local.WeeklyReviewEntity
 import com.luobi.app.data.repository.DeletedStuckPointSnapshot
 import com.luobi.app.data.repository.DeletedTodoSnapshot
-import com.luobi.app.ui.motion.LuoBiMotion
+import com.luobi.app.ui.motion.LuoBiKeepAliveTabHost
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
-import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -105,11 +103,9 @@ fun CalendarHubScreen(
     onDeleteStuckPointWithSnapshot: suspend (Long) -> DeletedStuckPointSnapshot?,
     onRestoreDeletedStuckPoint: suspend (DeletedStuckPointSnapshot) -> Unit,
     onSaveWeeklyReview: suspend (LocalDate, String, String, String) -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
-    val reduceMotion = rememberReduceMotion()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeSubTab by remember { mutableStateOf(CalendarSubTab.SCHEDULE) }
@@ -227,10 +223,8 @@ fun CalendarHubScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Crossfade(
-                targetState = activeSubTab,
-                animationSpec = LuoBiMotion.pageSpec(reduceMotion = reduceMotion),
-                label = "calendar_sub_tab",
+            LuoBiKeepAliveTabHost(
+                current = activeSubTab,
                 modifier = Modifier.weight(1f),
             ) { subTab ->
                 when (subTab) {
@@ -297,7 +291,6 @@ fun CalendarHubScreen(
                                 }
                             }
                         },
-                        onLoadDemoData = onLoadDemoData,
                     )
 
                     CalendarSubTab.WEEKLY_REVIEW -> WeeklyReviewTab(
@@ -317,7 +310,6 @@ fun CalendarHubScreen(
                         onOpenPhotoViewer = onOpenPhotoViewer,
                         onOpenDailyReview = onOpenDailyReview,
                         onCopiedToast = { showToast("已复制本周复盘纯文字") },
-                        onLoadDemoData = onLoadDemoData,
                     )
 
                     CalendarSubTab.STUCK_POINTS -> StuckPointsTab(
@@ -373,7 +365,6 @@ fun CalendarHubScreen(
                             }
                         },
                         onOpenPhotoViewer = onOpenPhotoViewer,
-                        onLoadDemoData = onLoadDemoData,
                     )
                 }
             }

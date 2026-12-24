@@ -1,5 +1,9 @@
 package com.luobi.app.ui.resources
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -27,6 +32,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -71,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -94,8 +101,10 @@ import com.luobi.app.security.SecretAccountPayload
 import com.luobi.app.security.SecureScreenEffect
 import com.luobi.app.ui.components.formatTimeHm
 import com.luobi.app.ui.components.subjectColorOptionOf
+import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
+import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.delay
@@ -140,6 +149,7 @@ fun NoteResourceScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
+    val reduceMotion = rememberReduceMotion()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var savedItem by remember(existingItem?.id) { mutableStateOf(existingItem) }
@@ -252,7 +262,7 @@ fun NoteResourceScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    // 置顶切换
+                    // 置顶切换（清晰的 45° 斜向图钉）
                     IconButton(
                         onClick = {
                             haptic.confirm()
@@ -261,10 +271,12 @@ fun NoteResourceScreen(
                         },
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PushPin,
-                            contentDescription = "置顶",
+                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = if (isPinned) "取消置顶" else "置顶",
                             tint = if (isPinned) LuoBiColors.AccentPine else LuoBiColors.InkMuted,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier
+                                .size(20.dp)
+                                .rotate(45f),
                         )
                     }
                     // 私密锁切换
@@ -347,21 +359,87 @@ fun NoteResourceScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
-                // 文件夹与科目快速归属标签
-                ResourceMetaPickersRow(
-                    folders = folders,
-                    activeSubjects = activeSubjects,
-                    selectedFolderId = folderId,
-                    selectedSubjectId = subjectId,
-                    onSelectFolder = {
-                        folderId = it
-                        isDirty = true
+                // 阅览态收折为一行紧凑标签（如「高数讲义与错题 · 高等数学」），编辑态再展开完整选择器
+                AnimatedContent(
+                    targetState = isEditing,
+                    transitionSpec = {
+                        fadeIn(LuoBiMotion.pageSpec(reduceMotion = reduceMotion)) togetherWith
+                            fadeOut(LuoBiMotion.pageSpec(reduceMotion = reduceMotion))
                     },
-                    onSelectSubject = {
-                        subjectId = it
-                        isDirty = true
-                    },
-                )
+                    label = "note_meta_mode",
+                ) { editingMode ->
+                    if (editingMode) {
+                        ResourceMetaPickersRow(
+                            folders = folders,
+                            activeSubjects = activeSubjects,
+                            selectedFolderId = folderId,
+                            selectedSubjectId = subjectId,
+                            onSelectFolder = {
+                                folderId = it
+                                isDirty = true
+                            },
+                            onSelectSubject = {
+                                subjectId = it
+                                isDirty = true
+                            },
+                        )
+                    } else {
+                        val folderLabel = folders.firstOrNull { it.id == folderId }?.name ?: "根目录"
+                        val boundSubject = activeSubjects.firstOrNull { it.id == subjectId }
+                        Surface(
+                            modifier = Modifier.luobiPressFeedback {
+                                haptic.confirm()
+                                isEditing = true
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = LuoBiColors.CardIvory,
+                            border = BorderStroke(0.9.dp, LuoBiColors.DividerStroke),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Folder,
+                                    contentDescription = null,
+                                    tint = LuoBiColors.InkMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = folderLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LuoBiColors.InkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (boundSubject != null) {
+                                    val opt = subjectColorOptionOf(boundSubject.colorId)
+                                    Text(
+                                        text = " · ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LuoBiColors.InkMuted,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(opt.color),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = boundSubject.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LuoBiColors.InkPrimary,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -546,7 +624,7 @@ fun NoteResourceScreen(
                 }
             }
 
-            // 底部工具栏：字数统计 + 一键插入日期 + 一键插入分隔线 + 一键复制全文
+            // 底部工具栏：字数统计 + 一键插入日期 + 一键插入分隔线 + 一键复制全文（预留充足触控热区避免贴近手势条）
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = LuoBiColors.CardIvory,
@@ -555,7 +633,7 @@ fun NoteResourceScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -672,13 +750,15 @@ private fun NoteToolbarChip(
     onClick: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.luobiPressFeedback(onClick = onClick),
-        shape = RoundedCornerShape(9.dp),
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .luobiPressFeedback(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
         color = LuoBiColors.SecondaryFill,
         border = BorderStroke(0.8.dp, LuoBiColors.DividerStroke),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(

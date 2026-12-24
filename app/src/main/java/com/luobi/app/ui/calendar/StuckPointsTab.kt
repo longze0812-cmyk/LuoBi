@@ -109,7 +109,6 @@ fun StuckPointsTab(
     onDeleteStuckPoint: (StuckPointEntity) -> Unit,
     onJumpToSourceDate: (LocalDate) -> Unit,
     onOpenPhotoViewer: (List<String>, Int, ((String) -> Unit)?) -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     var selectedSubjectFilter by remember { mutableStateOf<Long?>(null) }
@@ -308,15 +307,6 @@ fun StuckPointsTab(
                                     color = LuoBiColors.CardIvory,
                                 )
                             }
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        // 阶段 5 交付前将演示数据快捷入口统一收纳至「设置」中
-                        TextButton(onClick = onLoadDemoData) {
-                            Text(
-                                text = "或载入演示数据查看错题卡点示例",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LuoBiColors.AccentPine,
-                            )
                         }
                     }
                 }

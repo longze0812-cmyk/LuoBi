@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -65,10 +66,28 @@ import com.luobi.app.ui.theme.LuoBiColors
 import kotlinx.coroutines.launch
 
 /**
+ * 评估主口令长度与构成，返回温和的安全提示文案与是否为高强度。
+ * 强制最低 6 位；低于 8 位或纯数字/纯字母时温和建议「6～8 位以上字母加数字更稳妥」。
+ */
+fun evaluatePassphraseStrength(passphrase: String): Pair<String, Boolean> {
+    if (passphrase.isEmpty()) return "" to false
+    if (passphrase.length < 6) {
+        return "主口令至少 6 位，建议 6～8 位以上字母加数字更稳妥" to false
+    }
+    val hasLetter = passphrase.any { it.isLetter() }
+    val hasDigit = passphrase.any { it.isDigit() }
+    return if (passphrase.length >= 8 && hasLetter && hasDigit) {
+        "口令强度稳妥，请务必牢记或抄写保管" to true
+    } else {
+        "当前长度可用，建议 6～8 位以上字母加数字更稳妥" to false
+    }
+}
+
+/**
  * 首次设置「私密主口令」引导抽屉：
  * - 明确大白话提醒：纯本地无服务器，主口令忘记后无法找回，请牢记或抄写保管。
  * - 说明跨设备可恢复机制（PBKDF2 + AES-256-GCM，导出 .zip 换机后凭同一口令还原）。
- * - 注：本页用于设置主口令提示与输入，支持安全输入与二次核对。
+ * - 至少 6 位硬性校验 + 温和强度引导，软键盘弹出时可顺滑滚动不遮挡底部确认按钮。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,11 +108,13 @@ fun VaultSetupPassphraseSheet(
     var showPass by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isWorking by remember { mutableStateOf(false) }
+    val (strengthHint, isStrongPass) = remember(passphrase) { evaluatePassphraseStrength(passphrase) }
 
     ModalBottomSheet(
         onDismissRequest = { if (!isWorking) onDismiss() },
         sheetState = sheetState,
         containerColor = LuoBiColors.PaperBackground,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         dragHandle = null,
     ) {
         Column(
@@ -196,7 +217,7 @@ fun VaultSetupPassphraseSheet(
                     errorMsg = null
                 },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("输入私密主口令（至少 4 位）") },
+                label = { Text("输入私密主口令（至少 6 位）") },
                 singleLine = true,
                 visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -215,6 +236,17 @@ fun VaultSetupPassphraseSheet(
                     focusedContainerColor = LuoBiColors.CardIvory,
                     unfocusedContainerColor = LuoBiColors.CardIvory,
                 ),
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = strengthHint.ifBlank { "建议 6～8 位以上字母加数字更稳妥" },
+                style = MaterialTheme.typography.labelSmall,
+                color = when {
+                    passphrase.isNotEmpty() && passphrase.length < 6 -> LuoBiColors.StampVermilion
+                    isStrongPass -> LuoBiColors.AccentPine
+                    else -> LuoBiColors.InkSecondary
+                },
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -255,7 +287,7 @@ fun VaultSetupPassphraseSheet(
                     .height(48.dp)
                     .luobiPressFeedback(enabled = !isWorking) {
                         when {
-                            passphrase.length < 4 -> errorMsg = "主口令长度至少 4 位，建议 6 位以上更好保护隐私"
+                            passphrase.length < 6 -> errorMsg = "主口令至少需要 6 位，建议 6～8 位以上字母加数字更稳妥"
                             passphrase != confirmPassphrase -> errorMsg = "两次输入的主口令不一致，请检查"
                             else -> {
                                 isWorking = true
@@ -344,7 +376,7 @@ fun VaultUnlockDialog(
             }
         },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = "解锁后仅短期缓存在内存，切后台超时会自动重新上锁。",
                     style = MaterialTheme.typography.labelMedium,
@@ -489,13 +521,17 @@ fun VaultChangePassphraseDialog(
     var showPass by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isWorking by remember { mutableStateOf(false) }
+    val (strengthHint, isStrongNewPass) = remember(newPass) { evaluatePassphraseStrength(newPass) }
 
     AlertDialog(
         onDismissRequest = { if (!isWorking) onDismiss() },
         containerColor = LuoBiColors.CardIvory,
         title = { Text("修改私密主口令", color = LuoBiColors.InkPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
                 Text(
                     text = "验证旧口令后，将自动使用新口令对全部私密资料重新加密。请牢记新口令，纯本地无法找回。",
                     style = MaterialTheme.typography.labelMedium,
@@ -516,7 +552,7 @@ fun VaultChangePassphraseDialog(
                 OutlinedTextField(
                     value = newPass,
                     onValueChange = { newPass = it; errorMsg = null },
-                    label = { Text("新主口令（至少 4 位）") },
+                    label = { Text("新主口令（至少 6 位）") },
                     singleLine = true,
                     visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -533,6 +569,15 @@ fun VaultChangePassphraseDialog(
                         focusedBorderColor = LuoBiColors.AccentPine,
                         unfocusedBorderColor = LuoBiColors.DividerStroke,
                     ),
+                )
+                Text(
+                    text = strengthHint.ifBlank { "建议 6～8 位以上字母加数字更稳妥" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        newPass.isNotEmpty() && newPass.length < 6 -> LuoBiColors.StampVermilion
+                        isStrongNewPass -> LuoBiColors.AccentPine
+                        else -> LuoBiColors.InkSecondary
+                    },
                 )
                 OutlinedTextField(
                     value = confirmPass,
@@ -557,7 +602,7 @@ fun VaultChangePassphraseDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !isWorking && oldPass.isNotEmpty() && newPass.length >= 4 && confirmPass.isNotEmpty(),
+                enabled = !isWorking && oldPass.isNotEmpty() && newPass.length >= 6 && confirmPass.isNotEmpty(),
                 onClick = {
                     if (newPass != confirmPass) {
                         errorMsg = "两次输入的新主口令不一致"

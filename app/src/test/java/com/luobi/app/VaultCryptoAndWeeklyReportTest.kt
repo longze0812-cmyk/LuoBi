@@ -8,6 +8,8 @@ import com.luobi.app.security.SecretAccountPayload
 import com.luobi.app.security.VaultCrypto
 import com.luobi.app.ui.calendar.buildWeeklyPlainTextReport
 import com.luobi.app.ui.calendar.computeWeeklyMetrics
+import com.luobi.app.ui.resources.evaluatePassphraseStrength
+import com.luobi.app.ui.resources.sanitizeResourcePreviewSnippet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -105,5 +107,30 @@ class VaultCryptoAndWeeklyReportTest {
         assertTrue(report.contains("待办完成：1/2 项（50%）"))
         assertTrue(report.contains("每日复盘：已落印 1/7 天（笃定 1天）"))
         assertTrue(report.contains("本周高光摘要：12/21 二重积分极坐标换元全部做通"))
+    }
+
+    @Test
+    fun resourcePreviewSanitizerStripsDividerLinesAndNormalizesSpacing() {
+        val raw = "2026年12月24日\n──────────\n1. 偏心圆换元\n_________\n---\n2. 中值定理"
+        val clean = sanitizeResourcePreviewSnippet(raw)
+        assertFalse("Should not contain horizontal box divider", clean.contains("──"))
+        assertFalse("Should not contain underscore divider", clean.contains("__"))
+        assertFalse("Should not contain hyphen divider", clean.contains("--"))
+        assertEquals("2026年12月24日 · 1. 偏心圆换元 · 2. 中值定理", clean)
+    }
+
+    @Test
+    fun passphraseStrengthValidationEnforcesSixCharsAndGuidesWeakInputs() {
+        val (shortHint, shortStrong) = evaluatePassphraseStrength("12345")
+        assertFalse(shortStrong)
+        assertTrue(shortHint.contains("6"))
+
+        val (digitsHint, digitsStrong) = evaluatePassphraseStrength("123456")
+        assertFalse(digitsStrong)
+        assertTrue(digitsHint.contains("字母加数字"))
+
+        val (goodHint, goodStrong) = evaluatePassphraseStrength("luobi2026")
+        assertTrue(goodStrong)
+        assertTrue(goodHint.contains("稳妥"))
     }
 }

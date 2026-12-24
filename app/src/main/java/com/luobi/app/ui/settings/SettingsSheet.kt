@@ -145,6 +145,7 @@ fun SettingsScreen(
 
     var storageStats by remember { mutableStateOf<LocalStorageStats?>(null) }
     var showGoalEditor by remember { mutableStateOf(false) }
+    var showLoadDemoConfirm by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showReminderTimeDialog by remember { mutableStateOf(false) }
     var showChangePassDialog by remember { mutableStateOf(false) }
@@ -1021,14 +1022,14 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "体验与重置数据",
+                                text = "演示与测试数据",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = LuoBiColors.InkPrimary,
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "可载入含阶段、专注、待办照片、复盘卡点与 PDF/Word 资料的演示数据，或彻底重置恢复为空白书房。",
+                            text = "各空状态页已保持纯净；如需预览完整图表、日程照片与资料库，可在此经二次确认后载入演示数据，或彻底重置恢复为空白书房。",
                             style = MaterialTheme.typography.labelSmall,
                             color = LuoBiColors.InkSecondary,
                         )
@@ -1043,11 +1044,7 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .luobiPressFeedback {
                                         haptic.confirm()
-                                        onLoadDemoData()
-                                        scope.launch {
-                                            storageStats = onLoadStorageStats()
-                                            snackbarHostState.showSnackbar("已载入演示数据")
-                                        }
+                                        showLoadDemoConfirm = true
                                     },
                                 shape = RoundedCornerShape(11.dp),
                                 color = LuoBiColors.AccentPineSoft,
@@ -1245,6 +1242,48 @@ fun SettingsScreen(
                 showChangePassDialog = false
                 scope.launch {
                     snackbarHostState.showSnackbar("主口令已修改，并重新加密 $count 条私密资料")
+                }
+            },
+        )
+    }
+
+    if (showLoadDemoConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLoadDemoConfirm = false },
+            containerColor = LuoBiColors.CardIvory,
+            title = { Text("确认载入演示数据？", color = LuoBiColors.InkPrimary) },
+            text = {
+                Text(
+                    text = if (hasAnyData) {
+                        "当前手机已有本地学习记录。载入演示数据将会清空并替换现有科目、专注记录、待办照片、复盘卡点与资料库（不影响已导出的 .zip 备份），建议先导出备份后再操作。"
+                    } else {
+                        "将载入一套完整的示例科目、专注历史、带图待办、复盘卡点及 PDF/Word 示例资料，方便预览全部功能；体验完随时可点「重置全部数据」一键清空。"
+                    },
+                    color = if (hasAnyData) LuoBiColors.StampVermilion else LuoBiColors.InkSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLoadDemoConfirm = false
+                        haptic.confirm()
+                        onLoadDemoData()
+                        scope.launch {
+                            storageStats = onLoadStorageStats()
+                            snackbarHostState.showSnackbar("已载入演示数据")
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (hasAnyData) "覆盖载入演示数据" else "确认载入",
+                        color = if (hasAnyData) LuoBiColors.StampVermilion else LuoBiColors.AccentPine,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLoadDemoConfirm = false }) {
+                    Text("取消", color = LuoBiColors.InkSecondary)
                 }
             },
         )

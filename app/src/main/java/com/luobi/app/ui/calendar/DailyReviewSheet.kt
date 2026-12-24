@@ -141,10 +141,10 @@ fun DailyReviewBottomSheet(
                 stampScale.snapTo(1.38f)
                 stampAlpha.snapTo(0f)
                 launch {
-                    stampAlpha.animateTo(1f, LuoBiMotion.visualSpec(durationMillis = 220))
+                    stampAlpha.animateTo(1f, LuoBiMotion.visualSpec(durationMillis = 260))
                 }
-                stampScale.animateTo(1f, LuoBiMotion.visualSpec(durationMillis = 360))
-                delay(240L)
+                stampScale.animateTo(1f, LuoBiMotion.visualSpec(durationMillis = 440))
+                delay(200L)
             }
             onDismiss()
         }

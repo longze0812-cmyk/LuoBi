@@ -115,7 +115,6 @@ fun TodayScreen(
     onOpenAllTodos: () -> Unit,
     onSubjectsClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val selectedSubject = activeSubjects.firstOrNull { it.id == selectedSubjectId }
@@ -347,16 +346,13 @@ fun TodayScreen(
             )
         }
 
-        // 全新空状态轻引导卡片
+        // 全新空状态轻引导卡片（纯净书房引导，演示数据入口统一收纳至设置页）
         if (isFirstInstallEmpty) {
             Spacer(modifier = Modifier.height(12.dp))
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 OnboardingEmptyCard(
                     onCreateSubject = onSubjectsClick,
-                    onLoadDemo = {
-                        haptic.confirm()
-                        onLoadDemoData()
-                    },
+                    onOpenGoalSettings = onSettingsClick,
                 )
             }
         }
@@ -900,7 +896,7 @@ private fun FocusHeroCard(
 @Composable
 private fun OnboardingEmptyCard(
     onCreateSubject: () -> Unit,
-    onLoadDemo: () -> Unit,
+    onOpenGoalSettings: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -926,7 +922,7 @@ private fun OnboardingEmptyCard(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "新建你的学习科目即可开始计时；也可以先载入演示数据体验完整首页、日历待办与图表，随时可在设置中一键清空。",
+                text = "新建你的学习科目即可开始专注计时，记录每日待办、错题照片与晚间复盘，沉淀属于自己的离线书房。",
                 style = MaterialTheme.typography.labelMedium,
                 color = LuoBiColors.InkSecondary,
             )
@@ -956,7 +952,7 @@ private fun OnboardingEmptyCard(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
-                        .luobiPressFeedback(onClick = onLoadDemo),
+                        .luobiPressFeedback(onClick = onOpenGoalSettings),
                     shape = RoundedCornerShape(12.dp),
                     color = LuoBiColors.SecondaryFill,
                     border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
@@ -966,7 +962,7 @@ private fun OnboardingEmptyCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "载入演示数据",
+                            text = "设置主目标",
                             style = MaterialTheme.typography.labelLarge,
                             color = LuoBiColors.InkPrimary,
                         )

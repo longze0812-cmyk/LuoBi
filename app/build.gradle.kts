@@ -20,8 +20,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 默认使用本地 debug.keystore 签名
+        }
         release {
+            // 流畅度优化测试版：关闭调试钩子提升 ART/Compose 帧率，关闭混淆压缩避免 Room/JSON 反射闪退，
+            // 并复用同一把 debug 签名钥匙，保证与 Debug 包直接覆盖安装不冲突、不丢数据。
+            isDebuggable = false
             isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

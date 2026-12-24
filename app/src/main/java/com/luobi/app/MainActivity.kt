@@ -5,20 +5,24 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +46,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -63,8 +70,8 @@ import com.luobi.app.ui.calendar.CalendarHubScreen
 import com.luobi.app.ui.calendar.DailyReviewBottomSheet
 import com.luobi.app.ui.calendar.PhotoFullscreenViewerDialog
 import com.luobi.app.ui.calendar.TodoEditorBottomSheet
+import com.luobi.app.ui.motion.LuoBiKeepAliveTabHost
 import com.luobi.app.ui.motion.LuoBiMotion
-import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.navigation.LuoBiDestination
 import com.luobi.app.ui.resources.ImportDocumentConfirmSheet
@@ -133,7 +140,16 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+        )
         handleIntent(intent)
 
         val app = application as LuoBiApplication
@@ -353,7 +369,7 @@ fun LuoBiAppRoot(
     val allResourceFolders by repository.observeAllResourceFolders().collectAsState(initial = emptyList())
     val allResourceItems by repository.observeAllResourceItems().collectAsState(initial = emptyList())
     val latestFirstThingReview by repository.observeLatestFirstThing(today).collectAsState(initial = null)
-    val timerState by timerController.uiState.collectAsState()
+    // 注意：timerController.uiState 每秒刷新一次，不在此顶层 collect，避免专注走时触发底栏与其他 Tab 反复整树重组！
 
     val allSubjectsMap = remember(allSubjects) { allSubjects.associateBy { it.id } }
     val photosByTodoId = remember(allPhotos) {
@@ -517,6 +533,7 @@ fun LuoBiAppRoot(
                 }
 
                 OverlayScreen.FOCUS_TIMER -> {
+                    val timerState by timerController.uiState.collectAsState()
                     FocusTimerScreen(
                         timerState = timerState,
                         activeSubjects = activeSubjects,
@@ -714,85 +731,85 @@ fun LuoBiAppRoot(
                                 .fillMaxSize()
                                 .padding(innerPadding),
                         ) {
-                            Crossfade(
-                                targetState = currentDestination,
-                                animationSpec = LuoBiMotion.pageSpec(reduceMotion = reduceMotion),
-                                label = "tab_crossfade",
+                            // 懒加载保活切页容器：首次访问时加载，切换后保持各 Tab 滚动与计算缓存，点击底栏瞬间切换零重建卡顿
+                            LuoBiKeepAliveTabHost(
+                                current = currentDestination,
+                                modifier = Modifier.fillMaxSize(),
                             ) { destination ->
                                 when (destination) {
-                                    LuoBiDestination.TODAY -> TodayScreen(
-                                        primaryGoal = primaryGoal,
-                                        goalMotto = prefs.goalMotto,
-                                        activeSubjects = activeSubjects,
-                                        allSubjectsMap = allSubjectsMap,
-                                        selectedSubjectId = prefs.selectedSubjectId,
-                                        todayTotalSeconds = todayTotalSeconds,
-                                        dailyGoalMinutes = prefs.dailyGoalMinutes,
-                                        streakDays = streakDays,
-                                        firstThingTodo = todayFirstThingTodo,
-                                        fallbackFirstThingText = latestFirstThingReview?.nextFirstThing,
-                                        fallbackFirstThingDone = fallbackFirstThingDone,
-                                        todayReview = todayReview,
-                                        todayTodos = todayTodos,
-                                        photosByTodoId = photosByTodoId,
-                                        timerState = timerState,
-                                        hapticsEnabled = prefs.hapticsEnabled,
-                                        hasAnyHistoricalData = hasAnyData,
-                                        showBackupOverdueBanner = prefs.backupReminderEnabled &&
-                                            hasAnyData &&
-                                            prefs.lastBackupMillis > 0L &&
-                                            (System.currentTimeMillis() - prefs.lastBackupMillis) >= 7L * 24L * 3600L * 1000L,
-                                        onSelectSubject = { subjId ->
-                                            scope.launch { repository.setSelectedSubjectId(subjId) }
-                                        },
-                                        onStartSprintClick = { subj ->
-                                            if (subj != null) {
-                                                timerController.selectSubjectIfIdle(subj.id, subj.name)
-                                                overlayScreen = OverlayScreen.FOCUS_TIMER
-                                            } else {
-                                                overlayScreen = OverlayScreen.SUBJECTS
-                                            }
-                                        },
-                                        onResumeActiveTimerClick = {
-                                            overlayScreen = OverlayScreen.FOCUS_TIMER
-                                        },
-                                        onToggleFirstThing = {
-                                            scope.launch {
-                                                if (todayFirstThingTodo != null) {
-                                                    repository.toggleTodoDone(todayFirstThingTodo)
+                                    LuoBiDestination.TODAY -> {
+                                        val timerState by timerController.uiState.collectAsState()
+                                        TodayScreen(
+                                            primaryGoal = primaryGoal,
+                                            goalMotto = prefs.goalMotto,
+                                            activeSubjects = activeSubjects,
+                                            allSubjectsMap = allSubjectsMap,
+                                            selectedSubjectId = prefs.selectedSubjectId,
+                                            todayTotalSeconds = todayTotalSeconds,
+                                            dailyGoalMinutes = prefs.dailyGoalMinutes,
+                                            streakDays = streakDays,
+                                            firstThingTodo = todayFirstThingTodo,
+                                            fallbackFirstThingText = latestFirstThingReview?.nextFirstThing,
+                                            fallbackFirstThingDone = fallbackFirstThingDone,
+                                            todayReview = todayReview,
+                                            todayTodos = todayTodos,
+                                            photosByTodoId = photosByTodoId,
+                                            timerState = timerState,
+                                            hapticsEnabled = prefs.hapticsEnabled,
+                                            hasAnyHistoricalData = hasAnyData,
+                                            showBackupOverdueBanner = prefs.backupReminderEnabled &&
+                                                hasAnyData &&
+                                                prefs.lastBackupMillis > 0L &&
+                                                (System.currentTimeMillis() - prefs.lastBackupMillis) >= 7L * 24L * 3600L * 1000L,
+                                            onSelectSubject = { subjId ->
+                                                scope.launch { repository.setSelectedSubjectId(subjId) }
+                                            },
+                                            onStartSprintClick = { subj ->
+                                                if (subj != null) {
+                                                    timerController.selectSubjectIfIdle(subj.id, subj.name)
+                                                    overlayScreen = OverlayScreen.FOCUS_TIMER
                                                 } else {
-                                                    repository.setFirstThingDoneForToday(today, !fallbackFirstThingDone)
+                                                    overlayScreen = OverlayScreen.SUBJECTS
                                                 }
-                                            }
-                                        },
-                                        onEditFirstThingTodo = { todo ->
-                                            todoEditorRequest = todo to today
-                                        },
-                                        onOpenDailyReview = {
-                                            dailyReviewTargetDate = today
-                                        },
-                                        onToggleTodo = { todo ->
-                                            scope.launch { repository.toggleTodoDone(todo) }
-                                        },
-                                        onOpenTodoDetail = { todo ->
-                                            todoEditorRequest = todo to LocalDate.ofEpochDay(todo.dateEpochDay)
-                                        },
-                                        onOpenAddTodo = {
-                                            todoEditorRequest = null to today
-                                        },
-                                        onOpenAllTodos = {
-                                            overlayScreen = OverlayScreen.ALL_TODOS
-                                        },
-                                        onSubjectsClick = {
-                                            overlayScreen = OverlayScreen.SUBJECTS
-                                        },
-                                        onSettingsClick = {
-                                            overlayScreen = OverlayScreen.SETTINGS
-                                        },
-                                        onLoadDemoData = {
-                                            scope.launch { repository.loadDemoData() }
-                                        },
-                                    )
+                                            },
+                                            onResumeActiveTimerClick = {
+                                                overlayScreen = OverlayScreen.FOCUS_TIMER
+                                            },
+                                            onToggleFirstThing = {
+                                                scope.launch {
+                                                    if (todayFirstThingTodo != null) {
+                                                        repository.toggleTodoDone(todayFirstThingTodo)
+                                                    } else {
+                                                        repository.setFirstThingDoneForToday(today, !fallbackFirstThingDone)
+                                                    }
+                                                }
+                                            },
+                                            onEditFirstThingTodo = { todo ->
+                                                todoEditorRequest = todo to today
+                                            },
+                                            onOpenDailyReview = {
+                                                dailyReviewTargetDate = today
+                                            },
+                                            onToggleTodo = { todo ->
+                                                scope.launch { repository.toggleTodoDone(todo) }
+                                            },
+                                            onOpenTodoDetail = { todo ->
+                                                todoEditorRequest = todo to LocalDate.ofEpochDay(todo.dateEpochDay)
+                                            },
+                                            onOpenAddTodo = {
+                                                todoEditorRequest = null to today
+                                            },
+                                            onOpenAllTodos = {
+                                                overlayScreen = OverlayScreen.ALL_TODOS
+                                            },
+                                            onSubjectsClick = {
+                                                overlayScreen = OverlayScreen.SUBJECTS
+                                            },
+                                            onSettingsClick = {
+                                                overlayScreen = OverlayScreen.SETTINGS
+                                            },
+                                        )
+                                    }
 
                                     LuoBiDestination.CALENDAR -> CalendarHubScreen(
                                         activeSubjects = activeSubjects,
@@ -882,9 +899,6 @@ fun LuoBiAppRoot(
                                         onSaveWeeklyReview = { weekStart, highlights, blockers, nextPlan ->
                                             repository.saveWeeklyReview(weekStart, highlights, blockers, nextPlan)
                                         },
-                                        onLoadDemoData = {
-                                            scope.launch { repository.loadDemoData() }
-                                        },
                                     )
 
                                     LuoBiDestination.ANALYTICS -> AnalyticsScreen(
@@ -901,9 +915,6 @@ fun LuoBiAppRoot(
                                             } else {
                                                 overlayScreen = OverlayScreen.SUBJECTS
                                             }
-                                        },
-                                        onLoadDemoData = {
-                                            scope.launch { repository.loadDemoData() }
                                         },
                                     )
 
@@ -970,9 +981,6 @@ fun LuoBiAppRoot(
                                         },
                                         onDeleteItem = { item ->
                                             scope.launch { repository.deleteResourceItem(item) }
-                                        },
-                                        onLoadDemoData = {
-                                            scope.launch { repository.loadDemoData() }
                                         },
                                     )
                                 }
@@ -1268,30 +1276,49 @@ private fun LuoBiBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(LuoBiColors.CardIvory)
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            // 额外留出 4dp 呼吸边距，避免紧贴 Android 15 全面屏底部手势横条引发系统手势判定延迟
+            .padding(bottom = 4.dp),
     ) {
         HorizontalDivider(color = LuoBiColors.DividerStroke)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp),
+                .height(64.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LuoBiDestination.entries.forEach { destination ->
                 val selected = destination == current
+                val interactionSource = remember(destination) { MutableInteractionSource() }
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .luobiPressFeedback { onSelect(destination) }
-                        .padding(vertical = 8.dp),
+                        .fillMaxHeight()
+                        // 底部主导航即时触发切换与高亮，零等待动画，同一页重复点不重复触发（launchSingleTop）
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = {
+                                if (!selected) onSelect(destination)
+                            },
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        imageVector = if (selected) destination.selectedIcon else destination.icon,
-                        contentDescription = destination.label,
-                        tint = if (selected) LuoBiColors.AccentPine else LuoBiColors.InkMuted,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) LuoBiColors.AccentPineSoft else Color.Transparent)
+                            .padding(horizontal = 14.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (selected) destination.selectedIcon else destination.icon,
+                            contentDescription = destination.label,
+                            tint = if (selected) LuoBiColors.AccentPine else LuoBiColors.InkMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                     Text(
                         text = destination.label,
                         style = MaterialTheme.typography.labelSmall,

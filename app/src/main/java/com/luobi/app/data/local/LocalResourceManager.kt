@@ -3,6 +3,7 @@ package com.luobi.app.data.local
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -146,6 +147,11 @@ object LocalResourceManager {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            val handlers = context.packageManager.queryIntentActivities(
+                viewIntent,
+                PackageManager.MATCH_DEFAULT_ONLY,
+            )
+            if (handlers.isEmpty()) return false
             val chooser = Intent.createChooser(viewIntent, chooserTitle).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

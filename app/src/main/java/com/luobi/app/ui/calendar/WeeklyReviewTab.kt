@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,7 +80,9 @@ import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.tabular
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -144,7 +148,6 @@ fun WeeklyReviewTab(
     onOpenPhotoViewer: (List<String>, Int, ((String) -> Unit)?) -> Unit,
     onOpenDailyReview: (LocalDate) -> Unit,
     onCopiedToast: () -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
@@ -186,26 +189,49 @@ fun WeeklyReviewTab(
         }
     }
 
-    val metrics = remember(
-        weekStart,
-        weekEnd,
-        allSessions,
-        allTodos,
-        allPhotos,
-        allDailyReviews,
-        allStuckPoints,
-        allSubjectsMap,
-    ) {
-        computeWeeklyMetrics(
+    val emptyMetrics = remember(weekStart, weekEnd) {
+        WeeklySummaryMetrics(
             weekStart = weekStart,
             weekEnd = weekEnd,
-            allSessions = allSessions,
-            allTodos = allTodos,
-            allPhotos = allPhotos,
-            allDailyReviews = allDailyReviews,
-            allStuckPoints = allStuckPoints,
-            allSubjectsMap = allSubjectsMap,
+            totalFocusSeconds = 0L,
+            prevWeekFocusSeconds = 0L,
+            deltaFromPrevWeekSeconds = 0L,
+            studyDays = 0,
+            subjectStats = emptyList(),
+            timeSlotStats = StudyTimeBucket.entries.map { WeeklyTimeSlotStat(it, 0L, 0) },
+            peakTimeSlot = null,
+            todosDone = 0,
+            todosTotal = 0,
+            todoCompletionPercent = 0,
+            weekDailyReviews = emptyList(),
+            reviewDays = 0,
+            stampCounts = emptyMap(),
+            weekPhotoPaths = emptyList(),
+            blockersAddedInWeek = 0,
+            blockersResolvedInWeek = 0,
+            unresolvedBlockers = emptyList(),
         )
+    }
+
+    // 重型周数据聚合移至 Dispatchers.Default，切入周复盘与翻周不阻塞主线程
+    val metrics by produceState(
+        initialValue = emptyMetrics,
+        key1 = Triple(weekStart, weekEnd, allSessions),
+        key2 = Triple(allTodos, allPhotos, allDailyReviews),
+        key3 = Pair(allStuckPoints, allSubjectsMap),
+    ) {
+        value = withContext(Dispatchers.Default) {
+            computeWeeklyMetrics(
+                weekStart = weekStart,
+                weekEnd = weekEnd,
+                allSessions = allSessions,
+                allTodos = allTodos,
+                allPhotos = allPhotos,
+                allDailyReviews = allDailyReviews,
+                allStuckPoints = allStuckPoints,
+                allSubjectsMap = allSubjectsMap,
+            )
+        }
     }
 
     val isEntireAppEmpty = allSessions.isEmpty() && allTodos.isEmpty() && allDailyReviews.isEmpty() &&
@@ -352,14 +378,14 @@ fun WeeklyReviewTab(
                             .height(44.dp)
                             .luobiPressFeedback {
                                 haptic.confirm()
-                                onLoadDemoData()
+                                onOpenDailyReview(today)
                             },
                         shape = RoundedCornerShape(13.dp),
                         color = LuoBiColors.AccentPine,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = "载入演示数据预览周复盘",
+                                text = "先写下今日一分钟复盘",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = LuoBiColors.CardIvory,
                             )
@@ -451,7 +477,8 @@ fun WeeklyReviewTab(
                 }
 
                 // 黄金专注时段（清晨 / 上午 / 下午 / 晚上 / 深夜）
-                if (metrics.peakTimeSlot != null && metrics.totalFocusSeconds > 0L) {
+                val peakSlot = metrics.peakTimeSlot
+                if (peakSlot != null && metrics.totalFocusSeconds > 0L) {
                     Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.65f))
                     Spacer(modifier = Modifier.height(10.dp))
@@ -469,14 +496,14 @@ fun WeeklyReviewTab(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = "黄金专注时段 · ${metrics.peakTimeSlot.bucket.label}",
+                                text = "黄金专注时段 · ${peakSlot.bucket.label}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = LuoBiColors.InkPrimary,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
                         Text(
-                            text = "${formatDurationCompact(metrics.peakTimeSlot.seconds)} · 占 ${metrics.peakTimeSlot.percentInt}%",
+                            text = "${formatDurationCompact(peakSlot.seconds)} · 占 ${peakSlot.percentInt}%",
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             color = LuoBiColors.AccentPine,
                         )
@@ -487,7 +514,7 @@ fun WeeklyReviewTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         metrics.timeSlotStats.forEach { slot ->
-                            val isPeak = slot.bucket == metrics.peakTimeSlot.bucket
+                            val isPeak = slot.bucket == peakSlot.bucket
                             Surface(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
@@ -956,10 +983,11 @@ fun WeeklyReviewTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                // 左侧勾选项：是否包含本周待解卡点
+                // 左侧勾选项：是否包含本周待解卡点（充足 48dp 触控热区）
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .luobiPressFeedback {
                             haptic.confirm()
@@ -999,32 +1027,34 @@ fun WeeklyReviewTab(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // 克制的次级描边按钮
+                // 克制的次级描边按钮（热区高度 >= 48dp，点击即刻触发）
                 Surface(
-                    modifier = Modifier.luobiPressFeedback {
-                        haptic.stamp()
-                        if (isDirty) {
-                            onSaveWeeklyReview(weekStart, highlights, blockersReflection, nextWeekAdjustment)
-                            isDirty = false
-                        }
-                        val plainText = buildWeeklyPlainTextReport(
-                            metrics = metrics,
-                            allSubjectsMap = allSubjectsMap,
-                            highlights = highlights,
-                            blockersReflection = blockersReflection,
-                            nextWeekAdjustment = nextWeekAdjustment,
-                            includeBlockers = includeBlockersInCopy,
-                        )
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("落笔周复盘", plainText))
-                        onCopiedToast()
-                    },
-                    shape = RoundedCornerShape(11.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .luobiPressFeedback {
+                            haptic.stamp()
+                            if (isDirty) {
+                                onSaveWeeklyReview(weekStart, highlights, blockersReflection, nextWeekAdjustment)
+                                isDirty = false
+                            }
+                            val plainText = buildWeeklyPlainTextReport(
+                                metrics = metrics,
+                                allSubjectsMap = allSubjectsMap,
+                                highlights = highlights,
+                                blockersReflection = blockersReflection,
+                                nextWeekAdjustment = nextWeekAdjustment,
+                                includeBlockers = includeBlockersInCopy,
+                            )
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("落笔周复盘", plainText))
+                            onCopiedToast()
+                        },
+                    shape = RoundedCornerShape(12.dp),
                     color = LuoBiColors.AccentPineSoft.copy(alpha = 0.55f),
                     border = BorderStroke(1.dp, LuoBiColors.AccentPine.copy(alpha = 0.5f)),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(

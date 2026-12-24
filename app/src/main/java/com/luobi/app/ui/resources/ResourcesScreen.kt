@@ -1,5 +1,6 @@
 package com.luobi.app.ui.resources
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
@@ -32,6 +35,8 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
@@ -61,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -86,11 +93,40 @@ import com.luobi.app.ui.components.EmptyIllustrationKind
 import com.luobi.app.ui.components.LuoBiEmptyIllustration
 import com.luobi.app.ui.components.formatDateTimeShort
 import com.luobi.app.ui.components.subjectColorOptionOf
+import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
+import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.launch
+
+private val DIVIDER_RUN_REGEX = Regex("""[─━—–\-_=*~]{2,}""")
+private val MULTI_SPACE_REGEX = Regex("""\s+""")
+private val MULTI_DOT_REGEX = Regex("""(\s*·\s*){2,}""")
+
+/**
+ * 清理纯文字文档在列表卡片中的摘要：
+ * - 自动过滤/折叠连续分隔线（─、━、-、_、=、* 等），替换为空格或 `·`
+ * - 合并多余换行与空白，使摘要干净易读
+ */
+fun sanitizeResourcePreviewSnippet(raw: String): String {
+    if (raw.isBlank()) return ""
+    val cleanedLines = raw
+        .replace("\r\n", "\n")
+        .split("\n")
+        .map { line ->
+            DIVIDER_RUN_REGEX.replace(line, " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+        }
+        .filter { it.isNotEmpty() }
+    if (cleanedLines.isEmpty()) return ""
+    return cleanedLines
+        .joinToString(" · ")
+        .replace(MULTI_DOT_REGEX, " · ")
+        .trim(' ', '·')
+}
 
 /**
  * 资料库首页（「资料」Tab）：
@@ -125,16 +161,17 @@ fun ResourcesScreen(
     onOpenWord: (ResourceItemEntity) -> Unit,
     onTogglePin: (ResourceItemEntity) -> Unit,
     onDeleteItem: (ResourceItemEntity) -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
+    val reduceMotion = rememberReduceMotion()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var currentFolderId by remember { mutableStateOf<Long?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedSubjectFilterId by remember { mutableStateOf<Long?>(null) }
+    var pinnedExpanded by remember { mutableStateOf(false) }
 
     var showCreateMenuSheet by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -143,7 +180,7 @@ fun ResourcesScreen(
     var deletingItem by remember { mutableStateOf<ResourceItemEntity?>(null) }
 
     if (externalToastMessage != null) {
-        androidx.compose.runtime.LaunchedEffect(externalToastMessage) {
+        LaunchedEffect(externalToastMessage) {
             snackbarHostState.showSnackbar(externalToastMessage)
             onConsumeExternalToast()
         }
@@ -433,19 +470,6 @@ fun ResourcesScreen(
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            TextButton(
-                                onClick = {
-                                    haptic.confirm()
-                                    onLoadDemoData()
-                                },
-                            ) {
-                                Text(
-                                    text = "载入演示数据预览资料库",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LuoBiColors.InkSecondary,
-                                )
-                            }
                         }
                     }
                 }
@@ -612,18 +636,61 @@ fun ResourcesScreen(
                         }
                     } else {
                         // 正常多级目录浏览视图
-                        // 仅根目录展示「置顶常用」与「最近打开」
+                        // 仅根目录展示「置顶常用」（默认紧凑展示前 2 项，可折叠展开，确保下方文件夹首屏可见）与「最近打开」
                         if (currentFolderId == null) {
                             if (pinnedItems.isNotEmpty()) {
-                                item {
-                                    SectionHeaderLabel("置顶常用")
+                                val displayedPinned = if (pinnedExpanded || pinnedItems.size <= 2) {
+                                    pinnedItems
+                                } else {
+                                    pinnedItems.take(2)
                                 }
-                                items(pinnedItems, key = { "pin_${it.id}" }) { item ->
+                                item(key = "pinned_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateContentSize(LuoBiMotion.pageSpec(reduceMotion = reduceMotion)),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        SectionHeaderLabel("置顶常用 (${pinnedItems.size})")
+                                        if (pinnedItems.size > 2) {
+                                            Surface(
+                                                modifier = Modifier.luobiPressFeedback {
+                                                    haptic.confirm()
+                                                    pinnedExpanded = !pinnedExpanded
+                                                },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = LuoBiColors.SecondaryFill,
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = if (pinnedExpanded) "收起" else "展开全部",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = LuoBiColors.AccentPine,
+                                                        fontWeight = FontWeight.Medium,
+                                                    )
+                                                    Spacer(modifier = Modifier.width(2.dp))
+                                                    Icon(
+                                                        imageVector = if (pinnedExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                                        contentDescription = null,
+                                                        tint = LuoBiColors.AccentPine,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                items(displayedPinned, key = { "pin_${it.id}" }) { item ->
                                     ResourceItemCard(
                                         item = item,
                                         subject = item.subjectId?.let { allSubjectsMap[it] },
                                         folderName = item.folderId?.let { folderMap[it]?.name },
                                         isVaultUnlocked = isVaultUnlocked,
+                                        compact = true,
                                         onClick = { openItem(item) },
                                         onOpenLink = { url ->
                                             haptic.confirm()
@@ -663,79 +730,108 @@ fun ResourcesScreen(
                             }
                         }
 
-                        // 面包屑导航栏 + 新建子文件夹按钮
-                        item {
+                        // 目录标题行（「建文件夹」独立安放于此行右侧）+ 独立全宽横向可滚动路径面包屑行（绝不裁切长路径）
+                        item(key = "breadcrumb_section") {
+                            val breadcrumbListState = rememberLazyListState()
+                            LaunchedEffect(breadcrumbs.size, currentFolderId) {
+                                val targetIdx = breadcrumbs.size // item 0 = 全部资料, items 1..size = breadcrumbs
+                                if (targetIdx > 0) {
+                                    breadcrumbListState.animateScrollToItem(targetIdx)
+                                }
+                            }
+
                             Spacer(modifier = Modifier.height(2.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                LazyRow(
-                                    modifier = Modifier.weight(1f),
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    item {
-                                        Text(
-                                            text = "全部资料",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (currentFolderId == null) LuoBiColors.InkPrimary else LuoBiColors.AccentPine,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .luobiPressFeedback { currentFolderId = null }
-                                                .padding(horizontal = 4.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                    items(breadcrumbs, key = { "bc_${it.id}" }) { bc ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SectionHeaderLabel(
+                                        if (currentFolderId == null) "目录与资料" else "当前目录路径",
+                                    )
+                                    Surface(
+                                        modifier = Modifier.luobiPressFeedback {
+                                            haptic.confirm()
+                                            showCreateFolderDialog = true
+                                        },
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = LuoBiColors.CardIvory,
+                                        border = BorderStroke(0.9.dp, LuoBiColors.DividerStroke),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
                                             Icon(
-                                                imageVector = Icons.Outlined.ChevronRight,
-                                                contentDescription = null,
-                                                tint = LuoBiColors.InkMuted,
-                                                modifier = Modifier.size(15.dp),
+                                                imageVector = Icons.Outlined.CreateNewFolder,
+                                                contentDescription = "新建文件夹",
+                                                tint = LuoBiColors.AccentPine,
+                                                modifier = Modifier.size(14.dp),
                                             )
-                                            val isCurrent = bc.id == currentFolderId
+                                            Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = bc.name,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (isCurrent) LuoBiColors.InkPrimary else LuoBiColors.AccentPine,
-                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .luobiPressFeedback { currentFolderId = bc.id }
-                                                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                                                text = "建文件夹",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = LuoBiColors.AccentPine,
                                             )
                                         }
                                     }
                                 }
 
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                // 独立全宽横向可滚动路径面包屑（无右侧按钮遮挡，完整显示每一级长文件夹名）
                                 Surface(
-                                    modifier = Modifier.luobiPressFeedback {
-                                        haptic.confirm()
-                                        showCreateFolderDialog = true
-                                    },
-                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(11.dp),
                                     color = LuoBiColors.CardIvory,
                                     border = BorderStroke(0.9.dp, LuoBiColors.DividerStroke),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    LazyRow(
+                                        state = breadcrumbListState,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CreateNewFolder,
-                                            contentDescription = "新建文件夹",
-                                            tint = LuoBiColors.AccentPine,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "建文件夹",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = LuoBiColors.AccentPine,
-                                        )
+                                        item(key = "bc_root") {
+                                            Text(
+                                                text = "全部资料",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (currentFolderId == null) LuoBiColors.InkPrimary else LuoBiColors.AccentPine,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .luobiPressFeedback { currentFolderId = null }
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        items(breadcrumbs, key = { "bc_${it.id}" }) { bc ->
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ChevronRight,
+                                                    contentDescription = null,
+                                                    tint = LuoBiColors.InkMuted,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                val isCurrent = bc.id == currentFolderId
+                                                Text(
+                                                    text = bc.name,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = if (isCurrent) LuoBiColors.InkPrimary else LuoBiColors.AccentPine,
+                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .luobiPressFeedback { currentFolderId = bc.id }
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -896,7 +992,8 @@ fun ResourcesScreen(
                     onClick = {
                         showCreateMenuSheet = false
                         onRequestVaultSetupOrUnlock {
-                            onOpenSecretAccount(null, currentFolderId, selectedSubjectFilterId)
+                            // 账号密码卡片默认不绑具体科目，避免官方报名/公共平台账号误归入单科
+                            onOpenSecretAccount(null, currentFolderId, null)
                         }
                     },
                 )
@@ -1305,6 +1402,7 @@ fun ResourceItemCard(
     subject: SubjectEntity?,
     folderName: String?,
     isVaultUnlocked: Boolean,
+    compact: Boolean = false,
     onClick: () -> Unit,
     onOpenLink: (String) -> Unit,
     onCopyLink: (String) -> Unit,
@@ -1318,14 +1416,21 @@ fun ResourceItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .luobiPressFeedback(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(if (compact) 14.dp else 16.dp),
         color = LuoBiColors.CardIvory,
         border = BorderStroke(
             width = 1.dp,
             color = if (item.isLocked) LuoBiColors.StampVermilion.copy(alpha = 0.28f) else LuoBiColors.DividerStroke,
         ),
     ) {
-        Column(modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp)) {
+        Column(
+            modifier = Modifier.padding(
+                start = 14.dp,
+                end = 10.dp,
+                top = if (compact) 9.dp else 12.dp,
+                bottom = if (compact) 9.dp else 12.dp,
+            ),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
@@ -1333,8 +1438,8 @@ fun ResourceItemCard(
                 Box(
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(if (compact) 32.dp else 36.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(bg),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1342,7 +1447,7 @@ fun ResourceItemCard(
                         imageVector = icon,
                         contentDescription = null,
                         tint = tint,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(if (compact) 17.dp else 19.dp),
                     )
                 }
 
@@ -1352,7 +1457,7 @@ fun ResourceItemCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = item.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                             color = LuoBiColors.InkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1361,10 +1466,12 @@ fun ResourceItemCard(
                         if (item.isPinned) {
                             Spacer(modifier = Modifier.width(5.dp))
                             Icon(
-                                imageVector = Icons.Outlined.PushPin,
+                                imageVector = Icons.Filled.PushPin,
                                 contentDescription = "已置顶",
                                 tint = LuoBiColors.AccentPine,
-                                modifier = Modifier.size(13.dp),
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .rotate(45f),
                             )
                         }
                         if (item.isLocked) {
@@ -1394,7 +1501,7 @@ fun ResourceItemCard(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(if (compact) 2.dp else 3.dp))
 
                     // 严格防泄露：列表页绝不展示任何加锁私密项正文（无论是否处于已解锁内存态，列表始终克制隐藏，仅进入详情页防截屏展示！）
                     val subtitleText = when {
@@ -1410,19 +1517,20 @@ fun ResourceItemCard(
                         }
                         item.type == ResourceTypes.LINK -> {
                             val host = LocalResourceManager.extractHostDisplay(item.url)
-                            if (item.content.isNotBlank()) "$host · ${item.content}" else host
+                            val cleanNote = sanitizeResourcePreviewSnippet(item.content)
+                            if (cleanNote.isNotBlank()) "$host · $cleanNote" else host
                         }
-                        else -> item.content.replace("\n", " ").trim().ifBlank { "空白纯文字文档" }
+                        else -> sanitizeResourcePreviewSnippet(item.content).ifBlank { "空白纯文字文档" }
                     }
                     Text(
                         text = subtitleText,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium,
                         color = if (item.isLocked) LuoBiColors.StampVermilion.copy(alpha = 0.85f) else LuoBiColors.InkSecondary,
-                        maxLines = 2,
+                        maxLines = if (compact) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
 
                     // 元数据行：绑定科目 + 所属目录 + 时间（全部单行紧凑防换行）
                     Row(
@@ -1496,7 +1604,15 @@ fun ResourceItemCard(
                             onTogglePin?.let { pinCb ->
                                 DropdownMenuItem(
                                     text = { Text(if (item.isPinned) "取消置顶" else "置顶到常用", color = LuoBiColors.InkPrimary) },
-                                    leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (item.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .size(17.dp)
+                                                .rotate(45f),
+                                        )
+                                    },
                                     onClick = {
                                         menuExpanded = false
                                         pinCb()
@@ -1527,9 +1643,9 @@ fun ResourceItemCard(
 
             // 网址收藏卡片：直接带「打开」与「复制链接」快捷按钮
             if (item.type == ResourceTypes.LINK && item.url.isNotBlank()) {
-                Spacer(modifier = Modifier.height(9.dp))
+                Spacer(modifier = Modifier.height(if (compact) 7.dp else 9.dp))
                 Row(
-                    modifier = Modifier.padding(start = 47.dp),
+                    modifier = Modifier.padding(start = if (compact) 43.dp else 47.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Surface(

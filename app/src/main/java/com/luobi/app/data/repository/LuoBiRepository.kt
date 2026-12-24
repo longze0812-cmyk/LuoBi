@@ -212,7 +212,7 @@ class LuoBiRepository(
     // --- Private Vault Management ---
 
     suspend fun setupVaultPassphrase(passphrase: String): Boolean {
-        if (passphrase.length < 4) return false
+        if (passphrase.length < 6) return false
         val (salt, verifier) = vaultManager.setupPassphrase(passphrase)
         dataStore.edit { prefs ->
             prefs[LuoBiPrefKeys.VAULT_SALT_B64] = salt
@@ -265,8 +265,8 @@ class LuoBiRepository(
         oldPassphrase: String,
         newPassphrase: String,
     ): Result<Int> = withContext(Dispatchers.Default) {
-        if (newPassphrase.length < 4) {
-            return@withContext Result.failure(IllegalArgumentException("新主口令长度至少 4 位"))
+        if (newPassphrase.length < 6) {
+            return@withContext Result.failure(IllegalArgumentException("新主口令长度至少 6 位"))
         }
         val prefs = preferencesFlow.first()
         if (!prefs.hasVaultPassphrase) {
@@ -1862,7 +1862,7 @@ class LuoBiRepository(
             resourceDao.insertItem(
                 ResourceItemEntity(
                     folderId = webFolderId,
-                    subjectId = englishId,
+                    subjectId = null,
                     type = ResourceTypes.LINK,
                     title = "中国研究生招生信息网（研招网）",
                     url = "https://yz.chsi.com.cn",

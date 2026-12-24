@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -199,7 +200,7 @@ fun FocusTimerScreen(
     var showCustomMinutesDialog by remember { mutableStateOf(false) }
     var showSubjectPickerSheet by remember { mutableStateOf(false) }
     var showSparkNoteSheet by remember { mutableStateOf(false) }
-    var showResourcesPlaceholderSheet by remember { mutableStateOf(false) }
+    var showResourcesDrawerSheet by remember { mutableStateOf(false) }
     var showFinishSessionSheet by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
     var showManualBackfillSheet by remember { mutableStateOf(false) }
@@ -228,7 +229,7 @@ fun FocusTimerScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // 顶部栏：返回 + 科目选择胶囊 + 「资料」占位入口 + 「+」闪念速记
+        // 顶部栏：返回 + 科目选择胶囊 + 「资料」速查抽屉入口 + 「+」闪念速记
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -281,9 +282,9 @@ fun FocusTimerScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // 资料速查抽屉入口（阶段 4 正式接入真实资料列表）
+                // 资料速查抽屉入口
                 Surface(
-                    modifier = Modifier.luobiPressFeedback { showResourcesPlaceholderSheet = true },
+                    modifier = Modifier.luobiPressFeedback { showResourcesDrawerSheet = true },
                     shape = RoundedCornerShape(999.dp),
                     color = LuoBiColors.CardIvory,
                     border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
@@ -893,8 +894,8 @@ fun FocusTimerScreen(
         )
     }
 
-    // 资料速查抽屉（阶段 4 正式接入真实科目绑定资料列表）
-    if (showResourcesPlaceholderSheet) {
+    // 资料速查抽屉
+    if (showResourcesDrawerSheet) {
         FocusResourcesDrawerSheet(
             currentSubject = currentSubject,
             allSubjectsMap = allSubjectsMap,
@@ -902,7 +903,7 @@ fun FocusTimerScreen(
             allResources = allResources,
             isVaultUnlocked = isVaultUnlocked,
             hapticsEnabled = hapticsEnabled,
-            onDismiss = { showResourcesPlaceholderSheet = false },
+            onDismiss = { showResourcesDrawerSheet = false },
             onOpenResource = onOpenResourceFromFocus,
         )
     }
@@ -1166,11 +1167,13 @@ private fun SparkNoteBottomSheet(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
                 Text(
@@ -1346,6 +1349,8 @@ private fun FinishSessionSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Text(
@@ -1463,6 +1468,7 @@ private fun ManualBackfillBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {

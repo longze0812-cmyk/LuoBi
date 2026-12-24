@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Artwork strictly centered inside the 66dp (x/y: 21..87) adaptive icon safe zone -->
+    <!-- Subtle ink desk stroke beneath nib -->
+    <path
+        android:fillColor="#E3DACB"
+        android:pathData="M34,76 C44,74.4 58,74.4 66,76 C67,76.2 67,77.8 66,78 C58,79.2 44,79.2 34,78 C33,77.8 33,76.2 34,76 Z" />
+    <!-- Calligraphy fountain nib silhouette in Pine Ink (#2F5243) -->
+    <path
+        android:fillColor="#2F5243"
+        android:pathData="M54,29 C54.8,29 55.6,30.2 57.2,33.4 L66.5,52.8 C67.6,55.2 67.3,58.1 65.7,60.2 L59.8,68.2 C59.1,69.1 58.1,69.6 57,69.6 L51,69.6 C49.9,69.6 48.9,69.1 48.2,68.2 L42.3,60.2 C40.7,58.1 40.4,55.2 41.5,52.8 L50.8,33.4 C52.4,30.2 53.2,29 54,29 Z" />
+    <!-- Nib base collar -->
+    <path
+        android:fillColor="#254236"
+        android:pathData="M48.5,69.6 L59.5,69.6 C60.3,69.6 61,70.3 61,71.1 L61,72.9 C61,73.7 60.3,74.4 59.5,74.4 L48.5,74.4 C47.7,74.4 47,73.7 47,72.9 L47,71.1 C47,70.3 47.7,69.6 48.5,69.6 Z" />
+    <!-- Warm-paper center slit & breather hole -->
+    <path
+        android:fillColor="#FFFDF9"
+        android:pathData="M53.1,29 L54.9,29 L54.9,52.2 L53.1,52.2 Z" />
+    <path
+        android:fillColor="#FFFDF9"
+        android:pathData="M54,49.5 A3.5,3.5 0 1,0 54,56.5 A3.5,3.5 0 1,0 54,49.5 Z" />
+    <!-- Vermilion scholar seal accent (#B8523A) safely tucked inside 66dp circle -->
+    <path
+        android:fillColor="#B8523A"
+        android:pathData="M66.5,62.5 L74.5,62.5 C75.9,62.5 77,63.6 77,65 L77,73 C77,74.4 75.9,75.5 74.5,75.5 L66.5,75.5 C65.1,75.5 64,74.4 64,73 L64,65 C64,63.6 65.1,62.5 66.5,62.5 Z" />
+    <!-- Crisp inner seal mark -->
+    <path
+        android:fillColor="#FFFDF9"
+        android:fillAlpha="0.92"
+        android:pathData="M67.8,66.2 L73.2,66.2 L73.2,67.6 L71.2,67.6 L71.2,71.9 L69.8,71.9 L69.8,67.6 L67.8,67.6 Z" />
+</vector>

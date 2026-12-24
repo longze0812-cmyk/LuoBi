@@ -5,7 +5,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.luobi.app.ui.motion.LocalReduceMotion
+import com.luobi.app.ui.motion.readSystemReduceMotion
 
 private val LuoBiLightColorScheme = lightColorScheme(
     primary = LuoBiColors.AccentPine,
@@ -37,10 +42,14 @@ private val LuoBiShapes = Shapes(
 fun LuoBiTheme(
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = LuoBiLightColorScheme,
-        typography = LuoBiTypography,
-        shapes = LuoBiShapes,
-        content = content,
-    )
+    val context = LocalContext.current
+    val reduceMotion = remember(context) { readSystemReduceMotion(context) }
+    CompositionLocalProvider(LocalReduceMotion provides reduceMotion) {
+        MaterialTheme(
+            colorScheme = LuoBiLightColorScheme,
+            typography = LuoBiTypography,
+            shapes = LuoBiShapes,
+            content = content,
+        )
+    }
 }

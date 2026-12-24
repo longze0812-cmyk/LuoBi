@@ -32,8 +32,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +71,172 @@ enum class AnalyticsRange(val label: String) {
     ALL("全部"),
 }
 
+private data class AnalyticsComputedBundle(
+    val stageFilteredSessions: List<StudySessionEntity> = emptyList(),
+    val rangeSessions: List<StudySessionEntity> = emptyList(),
+    val totalSeconds: Long = 0L,
+    val sessionCount: Int = 0,
+    val activeDaysInRange: Int = 0,
+    val subjectItems: List<SubjectDurationItem> = emptyList(),
+    val stackedColumns: List<StackedBarColumn> = emptyList(),
+    val points7Days: List<DailyTrendPoint> = emptyList(),
+    val points30Days: List<DailyTrendPoint> = emptyList(),
+)
+
+private fun buildAnalyticsBundle(
+    allSessions: List<StudySessionEntity>,
+    allSubjectsMap: Map<Long, SubjectEntity>,
+    selectedGroupId: Long?,
+    selectedRange: AnalyticsRange,
+    rangeStart: LocalDate,
+    rangeEnd: LocalDate,
+    today: LocalDate,
+): AnalyticsComputedBundle {
+    val stageFilteredSessions = if (selectedGroupId == null) {
+        allSessions
+    } else {
+        allSessions.filter { s -> allSubjectsMap[s.subjectId]?.groupId == selectedGroupId }
+    }
+
+    val rangeSessions = if (selectedRange == AnalyticsRange.ALL) {
+        stageFilteredSessions
+    } else {
+        val sEpoch = rangeStart.toEpochDay()
+        val eEpoch = rangeEnd.toEpochDay()
+        stageFilteredSessions.filter { it.dateEpochDay in sEpoch..eEpoch }
+    }
+
+    val totalSeconds = rangeSessions.sumOf { it.durationSeconds }
+    val sessionCount = rangeSessions.size
+    val activeDaysInRange = rangeSessions.filter { it.durationSeconds > 0L }
+        .map { it.dateEpochDay }
+        .distinct()
+        .size
+
+    val subjectItems = if (rangeSessions.isEmpty() || totalSeconds <= 0L) {
+        emptyList()
+    } else {
+        val grouped = rangeSessions
+            .groupBy { it.subjectId }
+            .map { (subjectId, list) -> subjectId to list.sumOf { it.durationSeconds } }
+            .sortedByDescending { it.second }
+        val percents = computeLargestRemainderPercents(grouped.map { it.second })
+        grouped.mapIndexed { idx, (subjectId, sec) ->
+            val subj = allSubjectsMap[subjectId]
+            val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
+            SubjectDurationItem(
+                subjectId = subjectId,
+                subjectName = subj?.name ?: "已删除科目",
+                color = opt?.color ?: LuoBiColors.AccentPine,
+                softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
+                totalSeconds = sec,
+                share = (sec.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f),
+                percentInt = percents[idx],
+            )
+        }
+    }
+
+    fun buildSegments(list: List<StudySessionEntity>): List<SubjectDurationItem> {
+        val sum = list.sumOf { it.durationSeconds }.coerceAtLeast(1L)
+        val grouped = list.groupBy { it.subjectId }
+            .map { (subjId, items) -> subjId to items.sumOf { it.durationSeconds } }
+            .sortedByDescending { it.second }
+        val percents = computeLargestRemainderPercents(grouped.map { it.second })
+        return grouped.mapIndexed { idx, (subjId, sec) ->
+            val subj = allSubjectsMap[subjId]
+            val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
+            SubjectDurationItem(
+                subjectId = subjId,
+                subjectName = subj?.name ?: "科目",
+                color = opt?.color ?: LuoBiColors.AccentPine,
+                softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
+                totalSeconds = sec,
+                share = sec.toFloat() / sum.toFloat(),
+                percentInt = percents[idx],
+            )
+        }
+    }
+
+    val stackedColumns = when (selectedRange) {
+        AnalyticsRange.DAY -> emptyList()
+
+        AnalyticsRange.WEEK -> {
+            val weekLabels = listOf("一", "二", "三", "四", "五", "六", "日")
+            (0..6).map { offset ->
+                val d = rangeStart.plusDays(offset.toLong())
+                val dayList = rangeSessions.filter { it.dateEpochDay == d.toEpochDay() }
+                StackedBarColumn(
+                    key = d.toString(),
+                    label = weekLabels[offset],
+                    detailTitle = "${formatShortChineseDate(d)}（周${weekLabels[offset]}）",
+                    segments = buildSegments(dayList),
+                )
+            }
+        }
+
+        AnalyticsRange.MONTH -> {
+            val cols = mutableListOf<StackedBarColumn>()
+            var cursor = rangeStart
+            var weekNo = 1
+            while (!cursor.isAfter(rangeEnd)) {
+                val bucketEnd = minOf(cursor.plusDays(6), rangeEnd)
+                val sE = cursor.toEpochDay()
+                val eE = bucketEnd.toEpochDay()
+                val list = rangeSessions.filter { it.dateEpochDay in sE..eE }
+                cols += StackedBarColumn(
+                    key = "$sE-$eE",
+                    label = "第${weekNo}段",
+                    detailTitle = "${cursor.monthValue}/${cursor.dayOfMonth}–${bucketEnd.monthValue}/${bucketEnd.dayOfMonth}",
+                    segments = buildSegments(list),
+                )
+                cursor = bucketEnd.plusDays(1)
+                weekNo++
+            }
+            cols
+        }
+
+        AnalyticsRange.ALL -> {
+            val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            (5 downTo 0).map { weeksBack ->
+                val wStart = thisMonday.minusWeeks(weeksBack.toLong())
+                val wEnd = wStart.plusDays(6)
+                val list = stageFilteredSessions.filter {
+                    it.dateEpochDay in wStart.toEpochDay()..wEnd.toEpochDay()
+                }
+                StackedBarColumn(
+                    key = wStart.toString(),
+                    label = "${wStart.monthValue}/${wStart.dayOfMonth}",
+                    detailTitle = "${wStart.monthValue}/${wStart.dayOfMonth}–${wEnd.monthValue}/${wEnd.dayOfMonth}",
+                    segments = buildSegments(list),
+                )
+            }
+        }
+    }
+
+    val byDay = stageFilteredSessions.groupBy { it.dateEpochDay }
+        .mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
+    val points7Days = (6 downTo 0).map { daysAgo ->
+        val d = today.minusDays(daysAgo.toLong())
+        DailyTrendPoint(d, byDay[d.toEpochDay()] ?: 0L)
+    }
+    val points30Days = (29 downTo 0).map { daysAgo ->
+        val d = today.minusDays(daysAgo.toLong())
+        DailyTrendPoint(d, byDay[d.toEpochDay()] ?: 0L)
+    }
+
+    return AnalyticsComputedBundle(
+        stageFilteredSessions = stageFilteredSessions,
+        rangeSessions = rangeSessions,
+        totalSeconds = totalSeconds,
+        sessionCount = sessionCount,
+        activeDaysInRange = activeDaysInRange,
+        subjectItems = subjectItems,
+        stackedColumns = stackedColumns,
+        points7Days = points7Days,
+        points30Days = points30Days,
+    )
+}
+
 @Composable
 fun AnalyticsScreen(
     groups: List<SubjectGroupEntity>,
@@ -75,7 +244,6 @@ fun AnalyticsScreen(
     allSessions: List<StudySessionEntity>,
     hapticsEnabled: Boolean,
     onStartFocusClick: () -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val reduceMotion = rememberReduceMotion()
@@ -87,16 +255,7 @@ fun AnalyticsScreen(
 
     val allSubjectsMap = remember(allSubjects) { allSubjects.associateBy { it.id } }
 
-    // 1. 按阶段分组筛选（保留归档阶段历史记录）
-    val stageFilteredSessions = remember(allSessions, selectedGroupId, allSubjectsMap) {
-        if (selectedGroupId == null) {
-            allSessions
-        } else {
-            allSessions.filter { s -> allSubjectsMap[s.subjectId]?.groupId == selectedGroupId }
-        }
-    }
-
-    // 2. 计算当前日/周/月/全部区间
+    // 1. 计算当前日/周/月/全部区间
     val (rangeStart, rangeEnd, periodTitle) = remember(selectedRange, periodOffset, today) {
         when (selectedRange) {
             AnalyticsRange.DAY -> {
@@ -137,147 +296,35 @@ fun AnalyticsScreen(
         }
     }
 
-    val rangeSessions = remember(stageFilteredSessions, selectedRange, rangeStart, rangeEnd) {
-        if (selectedRange == AnalyticsRange.ALL) {
-            stageFilteredSessions
-        } else {
-            val sEpoch = rangeStart.toEpochDay()
-            val eEpoch = rangeEnd.toEpochDay()
-            stageFilteredSessions.filter { it.dateEpochDay in sEpoch..eEpoch }
+    // 2. 重型分科/堆叠/折线聚合放到 Dispatchers.Default，切页与切筛选绝不卡主线程
+    val computedBundle by produceState(
+        initialValue = AnalyticsComputedBundle(),
+        key1 = allSessions,
+        key2 = selectedGroupId,
+        key3 = Triple(selectedRange, rangeStart, rangeEnd),
+    ) {
+        value = withContext(Dispatchers.Default) {
+            buildAnalyticsBundle(
+                allSessions = allSessions,
+                allSubjectsMap = allSubjectsMap,
+                selectedGroupId = selectedGroupId,
+                selectedRange = selectedRange,
+                rangeStart = rangeStart,
+                rangeEnd = rangeEnd,
+                today = today,
+            )
         }
     }
 
-    val totalSeconds = remember(rangeSessions) { rangeSessions.sumOf { it.durationSeconds } }
-    val sessionCount = rangeSessions.size
-    val activeDaysInRange = remember(rangeSessions) {
-        rangeSessions.filter { it.durationSeconds > 0L }.map { it.dateEpochDay }.distinct().size
-    }
-
-    // 分科聚合（百分比采用最大余数法严格凑满 100%）
-    val subjectItems = remember(rangeSessions, allSubjectsMap, totalSeconds) {
-        if (rangeSessions.isEmpty() || totalSeconds <= 0L) {
-            emptyList()
-        } else {
-            val grouped = rangeSessions
-                .groupBy { it.subjectId }
-                .map { (subjectId, list) -> subjectId to list.sumOf { it.durationSeconds } }
-                .sortedByDescending { it.second }
-            val percents = computeLargestRemainderPercents(grouped.map { it.second })
-            grouped.mapIndexed { idx, (subjectId, sec) ->
-                val subj = allSubjectsMap[subjectId]
-                val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
-                SubjectDurationItem(
-                    subjectId = subjectId,
-                    subjectName = subj?.name ?: "已删除科目",
-                    color = opt?.color ?: LuoBiColors.AccentPine,
-                    softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
-                    totalSeconds = sec,
-                    share = (sec.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f),
-                    percentInt = percents[idx],
-                )
-            }
-        }
-    }
-
-    // 堆叠柱状数据（周：7 天；月：按周分段；全部：近 6 周）
-    val stackedColumns = remember(rangeSessions, selectedRange, rangeStart, rangeEnd, allSubjectsMap, today) {
-        fun buildSegments(list: List<StudySessionEntity>): List<SubjectDurationItem> {
-            val sum = list.sumOf { it.durationSeconds }.coerceAtLeast(1L)
-            val grouped = list.groupBy { it.subjectId }
-                .map { (subjId, items) -> subjId to items.sumOf { it.durationSeconds } }
-                .sortedByDescending { it.second }
-            val percents = computeLargestRemainderPercents(grouped.map { it.second })
-            return grouped.mapIndexed { idx, (subjId, sec) ->
-                val subj = allSubjectsMap[subjId]
-                val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
-                SubjectDurationItem(
-                    subjectId = subjId,
-                    subjectName = subj?.name ?: "科目",
-                    color = opt?.color ?: LuoBiColors.AccentPine,
-                    softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
-                    totalSeconds = sec,
-                    share = sec.toFloat() / sum.toFloat(),
-                    percentInt = percents[idx],
-                )
-            }
-        }
-
-        when (selectedRange) {
-            AnalyticsRange.DAY -> emptyList()
-
-            AnalyticsRange.WEEK -> {
-                val weekLabels = listOf("一", "二", "三", "四", "五", "六", "日")
-                (0..6).map { offset ->
-                    val d = rangeStart.plusDays(offset.toLong())
-                    val dayList = rangeSessions.filter { it.dateEpochDay == d.toEpochDay() }
-                    StackedBarColumn(
-                        key = d.toString(),
-                        label = weekLabels[offset],
-                        detailTitle = "${formatShortChineseDate(d)}（周${weekLabels[offset]}）",
-                        segments = buildSegments(dayList),
-                    )
-                }
-            }
-
-            AnalyticsRange.MONTH -> {
-                // 把该月分成 4–5 个自然区间（每 7 天一组，清晰美观不拥挤）
-                val cols = mutableListOf<StackedBarColumn>()
-                var cursor = rangeStart
-                var weekNo = 1
-                while (!cursor.isAfter(rangeEnd)) {
-                    val bucketEnd = minOf(cursor.plusDays(6), rangeEnd)
-                    val sE = cursor.toEpochDay()
-                    val eE = bucketEnd.toEpochDay()
-                    val list = rangeSessions.filter { it.dateEpochDay in sE..eE }
-                    cols += StackedBarColumn(
-                        key = "$sE-$eE",
-                        label = "第${weekNo}段",
-                        detailTitle = "${cursor.monthValue}/${cursor.dayOfMonth}–${bucketEnd.monthValue}/${bucketEnd.dayOfMonth}",
-                        segments = buildSegments(list),
-                    )
-                    cursor = bucketEnd.plusDays(1)
-                    weekNo++
-                }
-                cols
-            }
-
-            AnalyticsRange.ALL -> {
-                // 最近 6 周每周堆叠柱
-                val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                (5 downTo 0).map { weeksBack ->
-                    val wStart = thisMonday.minusWeeks(weeksBack.toLong())
-                    val wEnd = wStart.plusDays(6)
-                    val list = stageFilteredSessions.filter {
-                        it.dateEpochDay in wStart.toEpochDay()..wEnd.toEpochDay()
-                    }
-                    StackedBarColumn(
-                        key = wStart.toString(),
-                        label = "${wStart.monthValue}/${wStart.dayOfMonth}",
-                        detailTitle = "${wStart.monthValue}/${wStart.dayOfMonth}–${wEnd.monthValue}/${wEnd.dayOfMonth}",
-                        segments = buildSegments(list),
-                    )
-                }
-            }
-        }
-    }
-
-    // 近 7 天与近 30 天趋势折线数据（受阶段筛选联动）
-    val points7Days = remember(stageFilteredSessions, today) {
-        val byDay = stageFilteredSessions.groupBy { it.dateEpochDay }
-            .mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
-        (6 downTo 0).map { daysAgo ->
-            val d = today.minusDays(daysAgo.toLong())
-            DailyTrendPoint(d, byDay[d.toEpochDay()] ?: 0L)
-        }
-    }
-    val points30Days = remember(stageFilteredSessions, today) {
-        val byDay = stageFilteredSessions.groupBy { it.dateEpochDay }
-            .mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
-        (29 downTo 0).map { daysAgo ->
-            val d = today.minusDays(daysAgo.toLong())
-            DailyTrendPoint(d, byDay[d.toEpochDay()] ?: 0L)
-        }
-    }
+    val stageFilteredSessions = computedBundle.stageFilteredSessions
+    val rangeSessions = computedBundle.rangeSessions
+    val totalSeconds = computedBundle.totalSeconds
+    val sessionCount = computedBundle.sessionCount
+    val activeDaysInRange = computedBundle.activeDaysInRange
+    val subjectItems = computedBundle.subjectItems
+    val stackedColumns = computedBundle.stackedColumns
+    val points7Days = computedBundle.points7Days
+    val points30Days = computedBundle.points30Days
 
     // 概览卡片第 2 档顺滑数字滚动（520ms）
     val animatedTotalMinutes by animateIntAsState(
@@ -466,11 +513,9 @@ fun AnalyticsScreen(
         if (allSessions.isEmpty()) {
             Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
                 AnalyticsEmptyCard(
-                    isCompletelyEmpty = true,
-                    onStartFocusClick = onStartFocusClick,
-                    onLoadDemoData = {
+                    onStartFocusClick = {
                         haptic.confirm()
-                        onLoadDemoData()
+                        onStartFocusClick()
                     },
                 )
             }
@@ -685,9 +730,7 @@ private fun StageFilterChip(
 
 @Composable
 private fun AnalyticsEmptyCard(
-    isCompletelyEmpty: Boolean,
     onStartFocusClick: () -> Unit,
-    onLoadDemoData: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -733,26 +776,6 @@ private fun AnalyticsEmptyCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = LuoBiColors.CardIvory,
                     )
-                }
-            }
-            if (isCompletelyEmpty) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .luobiPressFeedback(onClick = onLoadDemoData),
-                    shape = RoundedCornerShape(14.dp),
-                    color = LuoBiColors.SecondaryFill,
-                    border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "载入演示数据预览动效图表",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = LuoBiColors.InkPrimary,
-                        )
-                    }
                 }
             }
         }

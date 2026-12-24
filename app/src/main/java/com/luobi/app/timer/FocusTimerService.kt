@@ -109,7 +109,7 @@ class FocusTimerService : Service() {
         )
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ONGOING)
-            .setSmallIcon(R.drawable.ic_launcher_placeholder)
+            .setSmallIcon(R.drawable.ic_stat_luobi)
             .setContentTitle("落笔 · $subjectLabel")
             .setContentIntent(contentPendingIntent)
             .setOngoing(snapshot.status == TimerStatus.RUNNING)
@@ -255,7 +255,7 @@ class FocusTimerService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val notification = NotificationCompat.Builder(context, CHANNEL_COMPLETE)
-                .setSmallIcon(R.drawable.ic_launcher_placeholder)
+                .setSmallIcon(R.drawable.ic_stat_luobi)
                 .setContentTitle("本轮专注已完成 · $subjectName")
                 .setContentText("已专注 $durationMinutes 分钟，点此落笔记录收获")
                 .setContentIntent(pi)

@@ -101,7 +101,7 @@ object EveningReviewReminderScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_placeholder)
+            .setSmallIcon(R.drawable.ic_stat_luobi)
             .setContentTitle("落笔 · 晚间一分钟复盘")
             .setContentText("趁今天印象还在，写两句收获与明日第一件事，落下一枚今日印章。")
             .setAutoCancel(true)

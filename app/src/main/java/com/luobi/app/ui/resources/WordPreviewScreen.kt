@@ -94,7 +94,9 @@ fun WordPreviewScreen(
             chooserTitle = "用外部软件打开 Word 文档",
         )
         if (!ok) {
-            scope.launch { snackbarHostState.showSnackbar("未找到可打开 Word 文档的外部软件（如 WPS / Word）") }
+            scope.launch {
+                snackbarHostState.showSnackbar("手机暂未安装 WPS / Word 等外部阅读软件，可先看上方轻量预览，或安装 WPS Office / Microsoft Word 后重试")
+            }
         }
     }
 
