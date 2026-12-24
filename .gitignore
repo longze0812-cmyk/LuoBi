@@ -1,0 +1,28 @@
+# Gradle & Android build outputs
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.keystore
+*.jks
+
+# Large review screenshots (keep 00_验收说明.md if desired)
+/review_screenshots/**/*.png
+/review_screenshots/**/*.jpg
+/review_screenshots/**/*.jpeg
+/review_screenshots/**/*.webp
+
+# Temp files
+*.log
+*.tmp

@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.LuoBi" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F7F3EB</item>
+        <item name="android:statusBarColor">#F7F3EB</item>
+        <item name="android:navigationBarColor">#FFFDF9</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
