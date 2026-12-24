@@ -193,6 +193,11 @@ class VaultCryptoAndWeeklyReportTest {
 
         val pastSpec = futureSpec.copy(targetDate = today.minusDays(5))
         assertEquals("Past target date should clamp cleanly at 0 days", 0, pastSpec.daysRemaining)
+        assertTrue(pastSpec.isTodayOrPassed)
+
+        val todaySpec = futureSpec.copy(targetDate = today)
+        assertEquals(0, todaySpec.daysRemaining)
+        assertTrue(todaySpec.targetDateBadgeLabel().contains("就是今天"))
 
         val (lightTop, _, _) = GoalPosterRenderer.scrimAlphasForLevel(0)
         val (darkTop, _, _) = GoalPosterRenderer.scrimAlphasForLevel(2)

@@ -64,6 +64,22 @@ data class GoalPosterSpec(
 ) {
     val daysRemaining: Int
         get() = ChronoUnit.DAYS.between(today, targetDate).coerceAtLeast(0L).toInt()
+
+    val isTodayOrPassed: Boolean
+        get() = !targetDate.isAfter(today)
+
+    fun targetDateBadgeLabel(): String {
+        val dateStr = targetDate.format(DATE_DOT_FMT)
+        return if (targetDate == today) {
+            "目标日 $dateStr · 就是今天"
+        } else {
+            "目标日  $dateStr"
+        }
+    }
+
+    companion object {
+        private val DATE_DOT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy.MM.dd")
+    }
 }
 
 data class PosterSaveResult(
@@ -74,13 +90,13 @@ data class PosterSaveResult(
 
 /**
  * 离线倒计时海报渲染与系统相册导出引擎：
- * - 将用户的激励背景照（或默认雅致暖宣纸底）与倒计时数字、目标名、自勉寄语、可选朱砂小印合成为高清 PNG
+ * - 精准动态测高排版，任意长标题/3行寄语/3种画幅均绝不重叠压字
+ * - 95% 高品质 JPEG 导出，清晰度高、写入快、发朋友圈抗二次压缩发糊
  * - Android 10+ 通过 MediaStore 直接存入 Pictures/LuoBi 相册，无需敏感存储权限弹窗
- * - 支持一键通过系统分享发送到朋友圈 / 微信 / 小红书或设为锁屏壁纸
  */
 object GoalPosterRenderer {
     private const val SHARED_POSTER_DIR = "shared_posters"
-    private val dateDotFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy.MM.dd")
+    private const val JPEG_EXPORT_QUALITY = 95
     private val fileStampFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
 
     fun scrimAlphasForLevel(scrimLevel: Int): Triple<Float, Float, Float> = when (scrimLevel.coerceIn(0, 2)) {
@@ -105,13 +121,13 @@ object GoalPosterRenderer {
         }
 
         val safeTitle = spec.title.trim().replace(Regex("""[\\/:*?"<>|\s]+"""), "").take(12).ifBlank { "目标" }
-        val fileName = "落笔倒计时_${safeTitle}_${spec.today.format(fileStampFormatter)}_${System.currentTimeMillis() % 10000}.png"
+        val fileName = "落笔倒计时_${safeTitle}_${spec.today.format(fileStampFormatter)}_${System.currentTimeMillis() % 10000}.jpg"
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                     put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LuoBi")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
@@ -121,8 +137,8 @@ object GoalPosterRenderer {
 
                 try {
                     resolver.openOutputStream(uri)?.use { out ->
-                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                            throw IllegalStateException("PNG 编码失败")
+                        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_EXPORT_QUALITY, out)) {
+                            throw IllegalStateException("图片编码失败")
                         }
                         out.flush()
                     } ?: throw IllegalStateException("无法打开相册输出流")
@@ -145,17 +161,17 @@ object GoalPosterRenderer {
                 val outDir = File(picRoot, "LuoBi").apply { if (!exists()) mkdirs() }
                 val outFile = File(outDir, fileName)
                 FileOutputStream(outFile).use { fos ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_EXPORT_QUALITY, fos)
                     fos.flush()
                 }
-                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("image/png"), null)
+                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("image/jpeg"), null)
                 PosterSaveResult(
                     success = true,
                     displayPath = "手机相册 / Pictures / LuoBi",
                 )
             }
         } catch (_: SecurityException) {
-            PosterSaveResult(false, errorMessage = "系统未授予相册写入权限，可点击右侧「分享海报」发送或保存")
+            PosterSaveResult(false, errorMessage = "系统未授予相册写入权限，可点击右侧「分享」发送或保存")
         } catch (_: Exception) {
             PosterSaveResult(false, errorMessage = "保存到相册失败，请检查可用存储空间")
         } finally {
@@ -178,19 +194,18 @@ object GoalPosterRenderer {
         try {
             val dir = File(context.cacheDir, SHARED_POSTER_DIR).apply {
                 if (!exists()) mkdirs()
-                // 清理旧的临时分享图避免缓存堆积
                 listFiles()?.forEach { old ->
                     if (System.currentTimeMillis() - old.lastModified() > 10 * 60_000L) old.delete()
                 }
             }
-            val outFile = File(dir, "luobi_goal_poster_${System.currentTimeMillis()}.png")
+            val outFile = File(dir, "luobi_goal_poster_${System.currentTimeMillis()}.jpg")
             FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_EXPORT_QUALITY, fos)
                 fos.flush()
             }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/png"
+                type = "image/jpeg"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -207,7 +222,9 @@ object GoalPosterRenderer {
     }
 
     /**
-     * 核心高清画布渲染（CenterCrop 背景图 + 渐变遮罩 / 暖宣纸框 + 自动换行排版 + 可选朱砂落笔印）。
+     * 核心高清画布渲染（基于精确测高的防重叠流式布局）：
+     * - CenterCrop 背景图 + 渐变遮罩 / 暖宣纸框
+     * - 动态测算顶部日期、中央标题+大数字+目标日胶囊、底部寄语与右下角朱砂「落笔」印之间的安全间距，绝不压字
      */
     fun renderPosterBitmap(context: Context, spec: GoalPosterSpec): Bitmap {
         val w = spec.aspect.widthPx
@@ -222,7 +239,6 @@ object GoalPosterRenderer {
             drawCenterCroppedBitmap(canvas, bgBitmap, w.toFloat(), h.toFloat())
             bgBitmap.recycle()
 
-            // 电影感暖黑渐变暗角遮罩，保证亮图/暗图上的倒计时数字都清晰通透
             val (topA, midA, botA) = scrimAlphasForLevel(spec.scrimLevel)
             val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
@@ -241,7 +257,6 @@ object GoalPosterRenderer {
             }
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), scrimPaint)
 
-            // 极淡内框线增加明信片精装质感
             val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(65, 255, 253, 249)
                 style = Paint.Style.STROKE
@@ -254,7 +269,6 @@ object GoalPosterRenderer {
                 framePaint,
             )
         } else {
-            // 未选照片时：雅致暖宣纸精装书页风格
             canvas.drawColor(Color.parseColor("#F7F3EB"))
             val innerCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#FFFDF9")
@@ -281,116 +295,147 @@ object GoalPosterRenderer {
             )
         }
 
-        // 配色随背景模式自适应
         val primaryTextColor = if (hasPhoto) Color.parseColor("#FFFDF9") else Color.parseColor("#28231D")
-        val secondaryTextColor = if (hasPhoto) Color.argb(220, 244, 238, 228) else Color.parseColor("#786D61")
+        val secondaryTextColor = if (hasPhoto) Color.argb(224, 244, 238, 228) else Color.parseColor("#786D61")
         val subtleLineColor = if (hasPhoto) Color.argb(95, 255, 253, 249) else Color.parseColor("#E3DACB")
         val numberColor = if (hasPhoto) Color.parseColor("#FFFDF9") else Color.parseColor("#B8523A")
-        val pillBgColor = if (hasPhoto) Color.argb(85, 20, 18, 15) else Color.parseColor("#F4ECE8")
+        val pillBgColor = if (hasPhoto) Color.argb(92, 20, 18, 15) else Color.parseColor("#F4ECE8")
         val pillTextColor = if (hasPhoto) Color.parseColor("#FFFDF9") else Color.parseColor("#B8523A")
 
         val padX = 110f
         val contentWidth = (w - padX * 2).roundToInt()
 
-        // 1. 顶部今日日期与星期
+        // 1. 顶部日期与装饰短线
         val topDateY = when (spec.aspect) {
-            GoalPosterAspect.SQUARE_1_1 -> 150f
-            GoalPosterAspect.PORTRAIT_3_4 -> 185f
+            GoalPosterAspect.SQUARE_1_1 -> 138f
+            GoalPosterAspect.PORTRAIT_3_4 -> 182f
             GoalPosterAspect.WALLPAPER_9_16 -> 270f
         }
         val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = secondaryTextColor
-            textSize = 34f
+            textSize = 33f
             letterSpacing = 0.08f
             textAlign = Paint.Align.CENTER
         }
         val todayText = "${spec.today.year}年${spec.today.monthValue}月${spec.today.dayOfMonth}日 · ${chineseWeekdayName(spec.today.dayOfWeek)}"
         canvas.drawText(todayText, w / 2f, topDateY, datePaint)
 
-        // 顶部极细装饰横线
+        val lineY = topDateY + 32f
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = subtleLineColor
             strokeWidth = 2f
             strokeCap = Paint.Cap.ROUND
         }
-        canvas.drawLine(w / 2f - 70f, topDateY + 34f, w / 2f + 70f, topDateY + 34f, linePaint)
+        canvas.drawLine(w / 2f - 70f, lineY, w / 2f + 70f, lineY, linePaint)
+        val topSafeBottomY = lineY + 34f
 
-        // 2. 中央倒计时核心视觉区块
-        val centerBaseY = when (spec.aspect) {
-            GoalPosterAspect.SQUARE_1_1 -> h * 0.45f
-            GoalPosterAspect.PORTRAIT_3_4 -> h * 0.47f
-            GoalPosterAspect.WALLPAPER_9_16 -> h * 0.46f
+        // 2. 先测算右下角印章与底部寄语占高，锁定底部安全顶边（绝不与水印重叠）
+        val sealSize = 72f
+        val sealMarginRight = 96f
+        val sealMarginBottom = 86f
+        val sealTopY = h - sealMarginBottom - sealSize
+        val bottomReservedTopY = if (spec.showSealWatermark) sealTopY - 34f else h - 110f
+
+        val cleanMotto = spec.motto.trim().ifBlank { "静水流深，一日一进" }
+        val mottoFontSize = if (spec.aspect == GoalPosterAspect.SQUARE_1_1) 36f else 40f
+        val mottoPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = primaryTextColor
+            textSize = mottoFontSize
+            letterSpacing = 0.04f
+            if (hasPhoto) setShadowLayer(10f, 0f, 2f, Color.argb(125, 0, 0, 0))
         }
+        val mottoQuote = "「 $cleanMotto 」"
+        val mottoLayout = StaticLayout.Builder
+            .obtain(mottoQuote, 0, mottoQuote.length, mottoPaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(12f, 1f)
+            .setMaxLines(3)
+            .build()
 
+        val mottoExtraLift = when (spec.aspect) {
+            GoalPosterAspect.SQUARE_1_1 -> 12f
+            GoalPosterAspect.PORTRAIT_3_4 -> 42f
+            GoalPosterAspect.WALLPAPER_9_16 -> 115f
+        }
+        val mottoTopY = (bottomReservedTopY - mottoLayout.height - mottoExtraLift).coerceAtLeast(topSafeBottomY + 260f)
+
+        // 3. 测算中央核心区（标题 + 大倒计时数字 + 目标日胶囊），在安全区中严格垂直居中
         val cleanTitle = spec.title.trim().ifBlank { "我的长期目标" }
         val titleTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = primaryTextColor
-            textSize = 52f
+            textSize = if (spec.aspect == GoalPosterAspect.SQUARE_1_1) 46f else 52f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            if (hasPhoto) setShadowLayer(12f, 0f, 3f, Color.argb(115, 0, 0, 0))
+            if (hasPhoto) setShadowLayer(12f, 0f, 3f, Color.argb(120, 0, 0, 0))
         }
         val titleLineText = "距离  $cleanTitle  还有"
         val titleLayout = StaticLayout.Builder
             .obtain(titleLineText, 0, titleLineText.length, titleTextPaint, contentWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(10f, 1f)
+            .setLineSpacing(8f, 1f)
             .setMaxLines(2)
             .build()
 
-        val titleTopY = centerBaseY - 195f - titleLayout.height / 2f
-        canvas.save()
-        canvas.translate(padX, titleTopY)
-        titleLayout.draw(canvas)
-        canvas.restore()
-
-        // 大号醒目倒计时数字 + 「天」字
         val daysStr = spec.daysRemaining.toString()
         val numSize = when {
-            daysStr.length >= 4 -> 176f
-            daysStr.length == 3 -> 212f
-            else -> 236f
+            daysStr.length >= 4 -> if (spec.aspect == GoalPosterAspect.SQUARE_1_1) 156f else 176f
+            daysStr.length == 3 -> if (spec.aspect == GoalPosterAspect.SQUARE_1_1) 184f else 212f
+            else -> if (spec.aspect == GoalPosterAspect.SQUARE_1_1) 202f else 234f
         }
         val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = numberColor
             textSize = numSize
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            if (hasPhoto) setShadowLayer(18f, 0f, 6f, Color.argb(130, 0, 0, 0))
+            if (hasPhoto) setShadowLayer(18f, 0f, 6f, Color.argb(135, 0, 0, 0))
         }
         val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = secondaryTextColor
-            textSize = 48f
+            textSize = if (spec.aspect == GoalPosterAspect.SQUARE_1_1) 42f else 48f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            if (hasPhoto) setShadowLayer(10f, 0f, 3f, Color.argb(110, 0, 0, 0))
+            if (hasPhoto) setShadowLayer(10f, 0f, 3f, Color.argb(115, 0, 0, 0))
         }
 
+        val numVisualHeight = numSize * 0.78f
+        val gapTitleToNum = 34f
+        val gapNumToPill = 42f
+        val pillH = 60f
+        val centerBlockHeight = titleLayout.height + gapTitleToNum + numVisualHeight + gapNumToPill + pillH
+        val availableCenterZone = (mottoTopY - 36f - topSafeBottomY).coerceAtLeast(centerBlockHeight)
+        val centerStartY = topSafeBottomY + (availableCenterZone - centerBlockHeight) / 2f
+
+        // 绘制标题
+        canvas.save()
+        canvas.translate(padX, centerStartY)
+        titleLayout.draw(canvas)
+        canvas.restore()
+
+        // 绘制大数字 + 「天」
         val numWidth = numPaint.measureText(daysStr)
         val unitGap = 18f
         val unitWidth = unitPaint.measureText("天")
         val totalNumRowW = numWidth + unitGap + unitWidth
         val numStartX = (w - totalNumRowW) / 2f
-        val numBaselineY = centerBaseY + 75f
+        val numBaselineY = centerStartY + titleLayout.height + gapTitleToNum + numVisualHeight
 
         canvas.drawText(daysStr, numStartX, numBaselineY, numPaint)
-        canvas.drawText("天", numStartX + numWidth + unitGap, numBaselineY - 14f, unitPaint)
+        canvas.drawText("天", numStartX + numWidth + unitGap, numBaselineY - 12f, unitPaint)
 
-        // 目标日期小胶囊
-        val targetLabel = "目标日  ${spec.targetDate.format(dateDotFormatter)}"
+        // 绘制目标日胶囊
+        val targetLabel = spec.targetDateBadgeLabel()
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pillBgColor }
         val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (hasPhoto) Color.argb(90, 255, 253, 249) else Color.argb(90, 184, 82, 58)
+            color = if (hasPhoto) Color.argb(95, 255, 253, 249) else Color.argb(90, 184, 82, 58)
             style = Paint.Style.STROKE
             strokeWidth = 2f
         }
         val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pillTextColor
-            textSize = 31f
-            letterSpacing = 0.06f
+            textSize = 30f
+            letterSpacing = 0.05f
             textAlign = Paint.Align.CENTER
         }
         val pillTextW = pillTextPaint.measureText(targetLabel)
-        val pillW = pillTextW + 64f
-        val pillH = 62f
-        val pillTop = numBaselineY + 46f
+        val pillW = (pillTextW + 64f).coerceAtMost(w - 120f)
+        val pillTop = numBaselineY + gapNumToPill
         val pillRect = RectF((w - pillW) / 2f, pillTop, (w + pillW) / 2f, pillTop + pillH)
         canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, pillPaint)
         canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, pillStroke)
@@ -398,50 +443,27 @@ object GoalPosterRenderer {
         val pillTextY = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
         canvas.drawText(targetLabel, w / 2f, pillTextY, pillTextPaint)
 
-        // 3. 底部自勉寄语
-        val cleanMotto = spec.motto.trim().ifBlank { "静水流深，一日一进" }
-        val mottoPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = primaryTextColor
-            textSize = 40f
-            letterSpacing = 0.05f
-            if (hasPhoto) setShadowLayer(10f, 0f, 2f, Color.argb(120, 0, 0, 0))
-        }
-        val mottoQuote = "「 $cleanMotto 」"
-        val mottoLayout = StaticLayout.Builder
-            .obtain(mottoQuote, 0, mottoQuote.length, mottoPaint, (w - padX * 2).roundToInt())
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(14f, 1f)
-            .setMaxLines(3)
-            .build()
-
-        val mottoTopY = when (spec.aspect) {
-            GoalPosterAspect.SQUARE_1_1 -> h - 220f - mottoLayout.height / 2f
-            GoalPosterAspect.PORTRAIT_3_4 -> h - 270f - mottoLayout.height / 2f
-            GoalPosterAspect.WALLPAPER_9_16 -> h - 360f - mottoLayout.height / 2f
-        }
+        // 绘制底部自勉寄语
         canvas.save()
         canvas.translate(padX, mottoTopY)
         mottoLayout.draw(canvas)
         canvas.restore()
 
-        // 4. 可选右下角雅致朱砂方印「落笔」
+        // 4. 可选右下角雅致朱砂方印「落 / 笔」（与实时预览 100% 一致）
         if (spec.showSealWatermark) {
-            val sealSize = 72f
-            val marginRight = 96f
-            val marginBottom = 92f
             val sealRect = RectF(
-                w - marginRight - sealSize,
-                h - marginBottom - sealSize,
-                w - marginRight,
-                h - marginBottom,
+                w - sealMarginRight - sealSize,
+                sealTopY,
+                w - sealMarginRight,
+                sealTopY + sealSize,
             )
             val sealBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(if (hasPhoto) 215 else 235, 184, 82, 58)
+                color = Color.argb(if (hasPhoto) 220 else 238, 184, 82, 58)
             }
             canvas.drawRoundRect(sealRect, 14f, 14f, sealBg)
 
             val sealInnerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(175, 255, 253, 249)
+                color = Color.argb(180, 255, 253, 249)
                 style = Paint.Style.STROKE
                 strokeWidth = 2f
             }
@@ -454,7 +476,7 @@ object GoalPosterRenderer {
 
             val sealCharPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#FFFDF9")
-                textSize = 24f
+                textSize = 23f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }

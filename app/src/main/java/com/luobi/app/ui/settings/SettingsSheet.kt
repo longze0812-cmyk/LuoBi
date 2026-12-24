@@ -44,8 +44,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -111,7 +109,6 @@ fun SettingsScreen(
     onUpdateEveningReminder: (enabled: Boolean, hour: Int, minute: Int) -> Unit,
     onUpdateBackupReminder: (Boolean) -> Unit,
     onOpenGoalScreen: () -> Unit,
-    onSavePrimaryGoal: (title: String, targetDate: LocalDate, motto: String) -> Unit,
     onRequestExportBackup: () -> Unit,
     onRequestImportBackup: () -> Unit,
     onConfirmRestoreBackup: () -> Unit,
@@ -145,7 +142,6 @@ fun SettingsScreen(
     val deviceSupportsBiometric = remember(context) { BiometricAuthHelper.canUseBiometric(context) }
 
     var storageStats by remember { mutableStateOf<LocalStorageStats?>(null) }
-    var showGoalEditor by remember { mutableStateOf(false) }
     var showLoadDemoConfirm by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showReminderTimeDialog by remember { mutableStateOf(false) }
@@ -1208,18 +1204,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showGoalEditor) {
-        GoalEditDialog(
-            currentGoal = primaryGoal,
-            currentMotto = prefs.goalMotto,
-            onDismiss = { showGoalEditor = false },
-            onSave = { title, daysFromToday, motto ->
-                onSavePrimaryGoal(title, LocalDate.now().plusDays(daysFromToday.toLong()), motto)
-                showGoalEditor = false
-            },
-        )
-    }
-
     if (showReminderTimeDialog) {
         ReminderTimePickerDialog(
             initialHour = prefs.eveningReviewHour,
@@ -1434,80 +1418,4 @@ private fun TimeStepChip(label: String, onClick: () -> Unit) {
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
         )
     }
-}
-
-@Composable
-fun GoalEditDialog(
-    currentGoal: GoalEntity?,
-    currentMotto: String,
-    onDismiss: () -> Unit,
-    onSave: (title: String, daysFromToday: Int, motto: String) -> Unit,
-) {
-    val initialDays = if (currentGoal != null) {
-        ChronoUnit.DAYS.between(
-            LocalDate.now(),
-            LocalDate.ofEpochDay(currentGoal.targetDateEpochDay),
-        ).coerceAtLeast(1L).toInt()
-    } else {
-        128
-    }
-
-    var title by remember { mutableStateOf(currentGoal?.title ?: "考研初试") }
-    var daysText by remember { mutableStateOf(initialDays.toString()) }
-    var motto by remember { mutableStateOf(currentMotto.ifBlank { "静水流深，一日一进" }) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = LuoBiColors.CardIvory,
-        title = { Text("设置主目标倒计时", color = LuoBiColors.InkPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("目标名称") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
-                )
-                OutlinedTextField(
-                    value = daysText,
-                    onValueChange = { input -> daysText = input.filter { it.isDigit() }.take(4) },
-                    label = { Text("距今还有几天") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
-                )
-                OutlinedTextField(
-                    value = motto,
-                    onValueChange = { motto = it },
-                    label = { Text("一句自勉") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = title.isNotBlank() && (daysText.toIntOrNull() ?: 0) > 0,
-                onClick = {
-                    onSave(title.trim(), (daysText.toIntOrNull() ?: 30).coerceIn(1, 3650), motto.trim())
-                },
-            ) {
-                Text("保存", color = LuoBiColors.AccentPine, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = LuoBiColors.InkSecondary)
-            }
-        },
-    )
 }

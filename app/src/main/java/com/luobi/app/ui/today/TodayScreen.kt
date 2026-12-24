@@ -56,6 +56,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -618,6 +619,11 @@ private fun GoalCountdownCard(
     ) {
         if (bgFile != null) {
             val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(scrimLevel)
+            val textShadow = Shadow(
+                color = Color.Black.copy(alpha = 0.45f),
+                offset = Offset(0f, 1.5f),
+                blurRadius = 6f,
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -658,7 +664,7 @@ private fun GoalCountdownCard(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = title,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(shadow = textShadow),
                                 color = Color(0xFFFFFDF9),
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -668,8 +674,8 @@ private fun GoalCountdownCard(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                            style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
+                            color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(start = 15.dp),
@@ -681,8 +687,8 @@ private fun GoalCountdownCard(
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             text = "还有 ",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                            style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
+                            color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
                             modifier = Modifier.padding(bottom = 5.dp),
                         )
                         Text(
@@ -691,13 +697,14 @@ private fun GoalCountdownCard(
                                 fontSize = 34.sp,
                                 lineHeight = 38.sp,
                                 fontWeight = FontWeight.Bold,
+                                shadow = textShadow,
                             ),
                             color = Color(0xFFFFFDF9),
                         )
                         Text(
                             text = " 天",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                            style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
+                            color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
                             modifier = Modifier.padding(bottom = 5.dp),
                         )
                     }

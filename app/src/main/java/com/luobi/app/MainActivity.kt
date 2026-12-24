@@ -704,9 +704,6 @@ fun LuoBiAppRoot(
                             goalReturnOverlay = OverlayScreen.SETTINGS
                             overlayScreen = OverlayScreen.GOAL
                         },
-                        onSavePrimaryGoal = { title, targetDate, motto ->
-                            scope.launch { repository.savePrimaryGoal(title, targetDate, motto) }
-                        },
                         onRequestExportBackup = {
                             exportBackupLauncher.launch(BackupRestoreManager.suggestedBackupFileName())
                         },

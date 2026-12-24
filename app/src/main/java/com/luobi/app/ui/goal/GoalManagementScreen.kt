@@ -75,8 +75,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -101,7 +103,6 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 private val GOAL_TITLE_PRESETS = listOf(
@@ -123,8 +124,6 @@ private val STUDIO_MOTTO_PRESETS = listOf(
     "耐得住寂寞，才守得住繁华",
     "关关难过关关过，前路漫漫亦灿灿",
 )
-
-private val dateDotFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy.MM.dd")
 
 /**
  * 独立的「长期目标与照片倒计时」专属页面：
@@ -189,13 +188,23 @@ fun GoalManagementScreen(
     var isSavingGoal by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showUnsavedExitConfirm by remember { mutableStateOf(false) }
 
     // 记录本次页面内新导入的临时背景图，若用户未保存直接返回则自动清理
     val newlyImportedPaths = remember { mutableStateListOf<String>() }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
-    fun cleanupUncommittedAndBack() {
+    val initialTitleTrimmed = primaryGoal?.title?.trim().orEmpty()
+    val initialMottoNormalized = initialMotto.ifBlank { "静水流深，一日一进" }.trim()
+    val hasUnsavedChanges = title.trim() != initialTitleTrimmed ||
+        targetDate != initialTargetDate ||
+        motto.trim() != initialMottoNormalized ||
+        bgPhotoPath != initialBgPhotoPath ||
+        scrimLevel != initialScrimLevel.coerceIn(0, 2) ||
+        posterAspect.id != GoalPosterAspect.fromId(initialPosterRatio).id
+
+    fun discardAndExitNow() {
         val toClean = newlyImportedPaths.filter { it != initialBgPhotoPath }
         scope.launch {
             toClean.forEach { onDiscardTempPhoto(it) }
@@ -203,7 +212,15 @@ fun GoalManagementScreen(
         }
     }
 
-    BackHandler { cleanupUncommittedAndBack() }
+    fun requestNavigateBack() {
+        if (hasUnsavedChanges && (title.isNotBlank() || bgPhotoPath != initialBgPhotoPath)) {
+            showUnsavedExitConfirm = true
+        } else {
+            discardAndExitNow()
+        }
+    }
+
+    BackHandler { requestNavigateBack() }
 
     // Android 15 系统照片选择器（免相册权限）
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -285,7 +302,7 @@ fun GoalManagementScreen(
     }
 
     val daysRemaining = ChronoUnit.DAYS.between(today, targetDate).coerceAtLeast(0L).toInt()
-    val effectiveTitle = title.trim().ifBlank { "考研初试" }
+    val effectiveTitle = title.trim().ifBlank { "我的长期目标" }
     val currentPosterSpec = GoalPosterSpec(
         title = effectiveTitle,
         targetDate = targetDate,
@@ -341,7 +358,7 @@ fun GoalManagementScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { cleanupUncommittedAndBack() }) {
+                    IconButton(onClick = { requestNavigateBack() }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "返回",
@@ -668,6 +685,22 @@ fun GoalManagementScreen(
                             HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.65f))
                             Spacer(modifier = Modifier.height(10.dp))
 
+                            // 同步预览首页顶部的照片倒计时条实际效果，调遮罩浓淡时所见即所得
+                            Text(
+                                text = "首页卡片实时效果",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuoBiColors.InkMuted,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            HomeGoalMiniPreviewStrip(
+                                title = effectiveTitle,
+                                motto = motto.trim().ifBlank { "静水流深，一日一进" },
+                                daysRemaining = daysRemaining,
+                                bgPhotoPath = bgPhotoPath,
+                                scrimLevel = scrimLevel,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -897,6 +930,18 @@ fun GoalManagementScreen(
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
+                        if (!targetDate.isAfter(today)) {
+                            Text(
+                                text = if (targetDate == today) {
+                                    "目标日期就是今天，倒计时将显示 0 天（今日冲刺）"
+                                } else {
+                                    "所选日期早于今天，倒计时将显示为 0 天"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuoBiColors.StampVermilion,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1092,6 +1137,50 @@ fun GoalManagementScreen(
         }
     }
 
+    if (showUnsavedExitConfirm) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedExitConfirm = false },
+            containerColor = LuoBiColors.CardIvory,
+            title = { Text("有尚未保存的目标修改", color = LuoBiColors.InkPrimary) },
+            text = {
+                Text(
+                    text = if (title.isNotBlank()) {
+                        "刚才调整的目标内容或倒计时背景照还没有应用到首页，是否保存后再返回？"
+                    } else {
+                        "刚才新选的背景照尚未绑定到目标名称，直接返回将放弃本次背景照选择。"
+                    },
+                    color = LuoBiColors.InkSecondary,
+                )
+            },
+            confirmButton = {
+                if (title.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            showUnsavedExitConfirm = false
+                            triggerSaveAndExit()
+                        },
+                    ) {
+                        Text("保存并返回", color = LuoBiColors.AccentPine, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    TextButton(onClick = { showUnsavedExitConfirm = false }) {
+                        Text("继续编辑", color = LuoBiColors.AccentPine, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showUnsavedExitConfirm = false
+                        discardAndExitNow()
+                    },
+                ) {
+                    Text("放弃修改", color = LuoBiColors.StampVermilion)
+                }
+            },
+        )
+    }
+
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
@@ -1219,10 +1308,19 @@ private fun GoalPosterPreviewCanvas(
                 }
 
                 // 中央大倒计时
+                val photoTextShadow = if (hasPhoto) {
+                    Shadow(
+                        color = Color.Black.copy(alpha = 0.45f),
+                        offset = Offset(0f, 2f),
+                        blurRadius = 6f,
+                    )
+                } else {
+                    null
+                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "距离  ${spec.title}  还有",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(shadow = photoTextShadow),
                         color = primaryText,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
@@ -1237,12 +1335,13 @@ private fun GoalPosterPreviewCanvas(
                                 fontSize = if (spec.daysRemaining >= 1000) 44.sp else 54.sp,
                                 lineHeight = 58.sp,
                                 fontWeight = FontWeight.Bold,
+                                shadow = photoTextShadow,
                             ),
                             color = numberColor,
                         )
                         Text(
                             text = " 天",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(shadow = photoTextShadow),
                             color = secondaryText,
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
@@ -1257,7 +1356,7 @@ private fun GoalPosterPreviewCanvas(
                         ),
                     ) {
                         Text(
-                            text = "目标日 ${spec.targetDate.format(dateDotFmt)}",
+                            text = spec.targetDateBadgeLabel(),
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             color = if (hasPhoto) Color(0xFFFFFDF9) else LuoBiColors.StampVermilion,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
@@ -1265,14 +1364,14 @@ private fun GoalPosterPreviewCanvas(
                     }
                 }
 
-                // 底部自勉 + 可选落笔小印
+                // 底部自勉 + 可选落笔小印（竖排「落/笔」带象牙细内框，与导出高清图 100% 一致）
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         text = "「 ${spec.motto} 」",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(shadow = photoTextShadow),
                         color = primaryText,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
@@ -1293,21 +1392,126 @@ private fun GoalPosterPreviewCanvas(
                             Spacer(modifier = Modifier.width(5.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(LuoBiColors.StampVermilion.copy(alpha = 0.9f)),
+                                    .size(23.dp)
+                                    .clip(RoundedCornerShape(4.5.dp))
+                                    .background(LuoBiColors.StampVermilion.copy(alpha = 0.92f))
+                                    .padding(2.dp)
+                                    .border(
+                                        width = 0.6.dp,
+                                        color = Color(0xFFFFFDF9).copy(alpha = 0.72f),
+                                        shape = RoundedCornerShape(3.dp),
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "印",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                                    text = "落\n笔",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 7.5.sp,
+                                        lineHeight = 8.2.sp,
+                                    ),
                                     color = Color(0xFFFFFDF9),
                                     fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeGoalMiniPreviewStrip(
+    title: String,
+    motto: String,
+    daysRemaining: Int,
+    bgPhotoPath: String,
+    scrimLevel: Int,
+) {
+    val context = LocalContext.current
+    val bgFile = remember(bgPhotoPath) {
+        LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
+    } ?: return
+    val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(scrimLevel)
+    val shadow = Shadow(
+        color = Color.Black.copy(alpha = 0.45f),
+        offset = Offset(0f, 1.5f),
+        blurRadius = 5f,
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(74.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .border(0.8.dp, LuoBiColors.InkPrimary.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
+    ) {
+        AsyncImage(
+            model = bgFile,
+            contentDescription = "首页卡片效果预览",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0f to Color(0xFF14120F).copy(alpha = botA),
+                        0.55f to Color(0xFF161310).copy(alpha = midA),
+                        1f to Color(0xFF14120F).copy(alpha = (topA + 0.18f).coerceAtMost(0.85f)),
+                    ),
+                ),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(shadow = shadow),
+                    color = Color(0xFFFFFDF9),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = motto,
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = shadow),
+                    color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = "还有 ",
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = shadow),
+                    color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+                Text(
+                    text = daysRemaining.toString(),
+                    style = MaterialTheme.typography.headlineMedium.tabular().copy(
+                        fontWeight = FontWeight.Bold,
+                        shadow = shadow,
+                    ),
+                    color = Color(0xFFFFFDF9),
+                )
+                Text(
+                    text = " 天",
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = shadow),
+                    color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
             }
         }
     }
