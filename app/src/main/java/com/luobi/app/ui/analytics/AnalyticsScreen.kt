@@ -1,0 +1,754 @@
+package com.luobi.app.ui.analytics
+
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.luobi.app.data.local.StudySessionEntity
+import com.luobi.app.data.local.SubjectEntity
+import com.luobi.app.data.local.SubjectGroupEntity
+import com.luobi.app.ui.components.EmptyIllustrationKind
+import com.luobi.app.ui.components.LuoBiEmptyIllustration
+import com.luobi.app.ui.components.formatShortChineseDate
+import com.luobi.app.ui.components.subjectColorOptionOf
+import com.luobi.app.ui.motion.LuoBiMotion
+import com.luobi.app.ui.motion.luobiPressFeedback
+import com.luobi.app.ui.motion.rememberLuoBiHaptic
+import com.luobi.app.ui.motion.rememberReduceMotion
+import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.tabular
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.TemporalAdjusters
+
+enum class AnalyticsRange(val label: String) {
+    DAY("日"),
+    WEEK("周"),
+    MONTH("月"),
+    ALL("全部"),
+}
+
+@Composable
+fun AnalyticsScreen(
+    groups: List<SubjectGroupEntity>,
+    allSubjects: List<SubjectEntity>,
+    allSessions: List<StudySessionEntity>,
+    hapticsEnabled: Boolean,
+    onStartFocusClick: () -> Unit,
+    onLoadDemoData: () -> Unit,
+) {
+    val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
+    val reduceMotion = rememberReduceMotion()
+    val today = remember { LocalDate.now() }
+
+    var selectedRange by remember { mutableStateOf(AnalyticsRange.WEEK) }
+    var periodOffset by remember { mutableIntStateOf(0) } // 0 = 当前日/周/月，-1 = 上一周期
+    var selectedGroupId by remember { mutableStateOf<Long?>(null) } // null = 全部阶段
+
+    val allSubjectsMap = remember(allSubjects) { allSubjects.associateBy { it.id } }
+
+    // 1. 按阶段分组筛选（保留归档阶段历史记录）
+    val stageFilteredSessions = remember(allSessions, selectedGroupId, allSubjectsMap) {
+        if (selectedGroupId == null) {
+            allSessions
+        } else {
+            allSessions.filter { s -> allSubjectsMap[s.subjectId]?.groupId == selectedGroupId }
+        }
+    }
+
+    // 2. 计算当前日/周/月/全部区间
+    val (rangeStart, rangeEnd, periodTitle) = remember(selectedRange, periodOffset, today) {
+        when (selectedRange) {
+            AnalyticsRange.DAY -> {
+                val target = today.plusDays(periodOffset.toLong())
+                val title = when (periodOffset) {
+                    0 -> "${formatShortChineseDate(target)} · 今天"
+                    -1 -> "${formatShortChineseDate(target)} · 昨天"
+                    else -> formatShortChineseDate(target)
+                }
+                Triple(target, target, title)
+            }
+
+            AnalyticsRange.WEEK -> {
+                val monday = today
+                    .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                    .plusWeeks(periodOffset.toLong())
+                val sunday = monday.plusDays(6)
+                val prefix = if (periodOffset == 0) "本周 · " else ""
+                Triple(
+                    monday,
+                    sunday,
+                    "$prefix${monday.monthValue}/${monday.dayOfMonth} – ${sunday.monthValue}/${sunday.dayOfMonth}",
+                )
+            }
+
+            AnalyticsRange.MONTH -> {
+                val ym = YearMonth.from(today).plusMonths(periodOffset.toLong())
+                Triple(
+                    ym.atDay(1),
+                    ym.atEndOfMonth(),
+                    "${ym.year} 年 ${ym.monthValue} 月",
+                )
+            }
+
+            AnalyticsRange.ALL -> {
+                Triple(LocalDate.of(2020, 1, 1), today, "全部历史累计")
+            }
+        }
+    }
+
+    val rangeSessions = remember(stageFilteredSessions, selectedRange, rangeStart, rangeEnd) {
+        if (selectedRange == AnalyticsRange.ALL) {
+            stageFilteredSessions
+        } else {
+            val sEpoch = rangeStart.toEpochDay()
+            val eEpoch = rangeEnd.toEpochDay()
+            stageFilteredSessions.filter { it.dateEpochDay in sEpoch..eEpoch }
+        }
+    }
+
+    val totalSeconds = remember(rangeSessions) { rangeSessions.sumOf { it.durationSeconds } }
+    val sessionCount = rangeSessions.size
+    val activeDaysInRange = remember(rangeSessions) {
+        rangeSessions.filter { it.durationSeconds > 0L }.map { it.dateEpochDay }.distinct().size
+    }
+
+    // 分科聚合
+    val subjectItems = remember(rangeSessions, allSubjectsMap, totalSeconds) {
+        if (rangeSessions.isEmpty() || totalSeconds <= 0L) {
+            emptyList()
+        } else {
+            rangeSessions
+                .groupBy { it.subjectId }
+                .map { (subjectId, list) ->
+                    val subj = allSubjectsMap[subjectId]
+                    val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
+                    val sec = list.sumOf { it.durationSeconds }
+                    SubjectDurationItem(
+                        subjectId = subjectId,
+                        subjectName = subj?.name ?: "已删除科目",
+                        color = opt?.color ?: LuoBiColors.AccentPine,
+                        softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
+                        totalSeconds = sec,
+                        share = (sec.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f),
+                    )
+                }
+                .sortedByDescending { it.totalSeconds }
+        }
+    }
+
+    // 堆叠柱状数据（周：7 天；月：按周分段或近 7 天；全部：近 6 周）
+    val stackedColumns = remember(rangeSessions, selectedRange, rangeStart, rangeEnd, allSubjectsMap, today) {
+        fun buildSegments(list: List<StudySessionEntity>): List<SubjectDurationItem> {
+            val sum = list.sumOf { it.durationSeconds }.coerceAtLeast(1L)
+            return list.groupBy { it.subjectId }
+                .map { (subjId, items) ->
+                    val subj = allSubjectsMap[subjId]
+                    val opt = subj?.colorId?.let { subjectColorOptionOf(it) }
+                    val sec = items.sumOf { it.durationSeconds }
+                    SubjectDurationItem(
+                        subjectId = subjId,
+                        subjectName = subj?.name ?: "科目",
+                        color = opt?.color ?: LuoBiColors.AccentPine,
+                        softColor = opt?.softBackground ?: LuoBiColors.AccentPineSoft,
+                        totalSeconds = sec,
+                        share = sec.toFloat() / sum.toFloat(),
+                    )
+                }
+                .sortedByDescending { it.totalSeconds }
+        }
+
+        when (selectedRange) {
+            AnalyticsRange.DAY -> emptyList()
+
+            AnalyticsRange.WEEK -> {
+                val weekLabels = listOf("一", "二", "三", "四", "五", "六", "日")
+                (0..6).map { offset ->
+                    val d = rangeStart.plusDays(offset.toLong())
+                    val dayList = rangeSessions.filter { it.dateEpochDay == d.toEpochDay() }
+                    StackedBarColumn(
+                        key = d.toString(),
+                        label = weekLabels[offset],
+                        detailTitle = "${formatShortChineseDate(d)}（周${weekLabels[offset]}）",
+                        segments = buildSegments(dayList),
+                    )
+                }
+            }
+
+            AnalyticsRange.MONTH -> {
+                // 把该月分成 4–5 个自然区间（每 7 天一组，清晰美观不拥挤）
+                val cols = mutableListOf<StackedBarColumn>()
+                var cursor = rangeStart
+                var weekNo = 1
+                while (!cursor.isAfter(rangeEnd)) {
+                    val bucketEnd = minOf(cursor.plusDays(6), rangeEnd)
+                    val sE = cursor.toEpochDay()
+                    val eE = bucketEnd.toEpochDay()
+                    val list = rangeSessions.filter { it.dateEpochDay in sE..eE }
+                    cols += StackedBarColumn(
+                        key = "$sE-$eE",
+                        label = "第${weekNo}段",
+                        detailTitle = "${cursor.monthValue}/${cursor.dayOfMonth}–${bucketEnd.monthValue}/${bucketEnd.dayOfMonth}",
+                        segments = buildSegments(list),
+                    )
+                    cursor = bucketEnd.plusDays(1)
+                    weekNo++
+                }
+                cols
+            }
+
+            AnalyticsRange.ALL -> {
+                // 最近 6 周每周堆叠柱
+                val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                (5 downTo 0).map { weeksBack ->
+                    val wStart = thisMonday.minusWeeks(weeksBack.toLong())
+                    val wEnd = wStart.plusDays(6)
+                    val list = stageFilteredSessions.filter {
+                        it.dateEpochDay in wStart.toEpochDay()..wEnd.toEpochDay()
+                    }
+                    StackedBarColumn(
+                        key = wStart.toString(),
+                        label = "${wStart.monthValue}/${wStart.dayOfMonth}",
+                        detailTitle = "${wStart.monthValue}/${wStart.dayOfMonth}–${wEnd.monthValue}/${wEnd.dayOfMonth}",
+                        segments = buildSegments(list),
+                    )
+                }
+            }
+        }
+    }
+
+    // 近 7 天与近 30 天趋势折线数据（受阶段筛选联动）
+    val points7Days = remember(stageFilteredSessions, today) {
+        val byDay = stageFilteredSessions.groupBy { it.dateEpochDay }
+            .mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
+        (6 downTo 0).map { daysAgo ->
+            val d = today.minusDays(daysAgo.toLong())
+            DailyTrendPoint(d, byDay[d.toEpochDay()] ?: 0L)
+        }
+    }
+    val points30Days = remember(stageFilteredSessions, today) {
+        val byDay = stageFilteredSessions.groupBy { it.dateEpochDay }
+            .mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
+        (29 downTo 0).map { daysAgo ->
+            val d = today.minusDays(daysAgo.toLong())
+            DailyTrendPoint(d, byDay[d.toEpochDay()] ?: 0L)
+        }
+    }
+
+    // 概览卡片第 2 档顺滑数字滚动（520ms）
+    val animatedTotalMinutes by animateIntAsState(
+        targetValue = (totalSeconds / 60L).toInt(),
+        animationSpec = LuoBiMotion.visualSpec(durationMillis = 520, reduceMotion = reduceMotion),
+        label = "summary_total_min",
+    )
+    val animatedSessionCount by animateIntAsState(
+        targetValue = sessionCount,
+        animationSpec = LuoBiMotion.visualSpec(durationMillis = 480, reduceMotion = reduceMotion),
+        label = "summary_count",
+    )
+    val animatedActiveDays by animateIntAsState(
+        targetValue = activeDaysInRange,
+        animationSpec = LuoBiMotion.visualSpec(durationMillis = 480, reduceMotion = reduceMotion),
+        label = "summary_days",
+    )
+
+    val chartKey = "${selectedRange.name}_${periodOffset}_${selectedGroupId ?: "all"}_${rangeSessions.size}_$totalSeconds"
+    val stageFilterKey = "${selectedGroupId ?: "all"}_${stageFilteredSessions.size}"
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LuoBiColors.PaperBackground)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 顶部标题栏
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                Text(
+                    text = "分析",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = LuoBiColors.InkPrimary,
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "时长统计 · 每一笔积累皆有迹可循",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LuoBiColors.InkSecondary,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = LuoBiColors.SecondaryFill,
+            ) {
+                Text(
+                    text = "时长统计",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LuoBiColors.AccentPine,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 日 / 周 / 月 / 全部 切换栏
+        Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = LuoBiColors.SecondaryFill,
+                border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+            ) {
+                Row(modifier = Modifier.padding(3.dp)) {
+                    AnalyticsRange.entries.forEach { range ->
+                        val selected = selectedRange == range
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (selected) LuoBiColors.CardIvory else Color.Transparent)
+                                .luobiPressFeedback {
+                                    haptic.confirm()
+                                    selectedRange = range
+                                    periodOffset = 0
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = range.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 周期左右翻页器（全部模式居中显示说明）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (selectedRange != AnalyticsRange.ALL) {
+                IconButton(
+                    onClick = {
+                        haptic.confirm()
+                        periodOffset -= 1
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronLeft,
+                        contentDescription = "上一周期",
+                        tint = LuoBiColors.InkSecondary,
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(48.dp))
+            }
+
+            Text(
+                text = periodTitle,
+                style = MaterialTheme.typography.labelLarge.tabular(),
+                color = LuoBiColors.InkPrimary,
+            )
+
+            if (selectedRange != AnalyticsRange.ALL) {
+                IconButton(
+                    onClick = {
+                        haptic.confirm()
+                        periodOffset += 1
+                    },
+                    enabled = periodOffset < 0,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = "下一周期",
+                        tint = if (periodOffset < 0) LuoBiColors.InkSecondary else LuoBiColors.DividerStroke,
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(48.dp))
+            }
+        }
+
+        // 阶段分组筛选条（含已归档阶段，便于随时回看旧阶段统计）
+        if (groups.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "stage_all") {
+                    StageFilterChip(
+                        label = "全部阶段",
+                        selected = selectedGroupId == null,
+                        onClick = {
+                            haptic.confirm()
+                            selectedGroupId = null
+                        },
+                    )
+                }
+                items(groups, key = { it.id }) { group ->
+                    val label = if (group.isArchived) "${group.name} · 归档" else group.name
+                    StageFilterChip(
+                        label = label,
+                        selected = selectedGroupId == group.id,
+                        onClick = {
+                            haptic.confirm()
+                            selectedGroupId = group.id
+                        },
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // 空状态检查
+        if (allSessions.isEmpty()) {
+            Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                AnalyticsEmptyCard(
+                    isCompletelyEmpty = true,
+                    onStartFocusClick = onStartFocusClick,
+                    onLoadDemoData = {
+                        haptic.confirm()
+                        onLoadDemoData()
+                    },
+                )
+            }
+        } else {
+            // 概览数字卡（第 2 档顺滑数字过渡 + 等宽数字）
+            Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = LuoBiColors.CardIvory,
+                    border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1.35f)) {
+                            Text(
+                                text = "累计专注时长",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuoBiColors.InkSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val hrs = animatedTotalMinutes / 60
+                            val mins = animatedTotalMinutes % 60
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    text = hrs.toString(),
+                                    style = MaterialTheme.typography.displayLarge.tabular().copy(
+                                        fontSize = 30.sp,
+                                        lineHeight = 34.sp,
+                                    ),
+                                    color = LuoBiColors.AccentPine,
+                                )
+                                Text(
+                                    text = "时",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LuoBiColors.InkSecondary,
+                                    modifier = Modifier.padding(bottom = 4.dp, start = 2.dp, end = 4.dp),
+                                )
+                                Text(
+                                    text = mins.toString().padStart(2, '0'),
+                                    style = MaterialTheme.typography.displayLarge.tabular().copy(
+                                        fontSize = 30.sp,
+                                        lineHeight = 34.sp,
+                                    ),
+                                    color = LuoBiColors.AccentPine,
+                                )
+                                Text(
+                                    text = "分",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LuoBiColors.InkSecondary,
+                                    modifier = Modifier.padding(bottom = 4.dp, start = 2.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(0.8f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "专注次数",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuoBiColors.InkSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "$animatedSessionCount 次",
+                                style = MaterialTheme.typography.titleLarge.tabular(),
+                                color = LuoBiColors.InkPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(0.8f),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            Text(
+                                text = "学习天数",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuoBiColors.InkSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "$animatedActiveDays 天",
+                                style = MaterialTheme.typography.titleLarge.tabular(),
+                                color = LuoBiColors.InkPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (rangeSessions.isEmpty()) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = LuoBiColors.CardIvory,
+                        border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "当前周期暂无专注记录",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = LuoBiColors.InkPrimary,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "可切换上方「日 / 周 / 月 / 全部」或阶段筛选查看其它时段数据。",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LuoBiColors.InkSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // 图表 1：分科柱状图 / 堆叠柱状图
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    SubjectOrStackedBarChartCard(
+                        subjectItems = subjectItems,
+                        stackedColumns = stackedColumns,
+                        allowStackedToggle = selectedRange != AnalyticsRange.DAY && stackedColumns.isNotEmpty(),
+                        chartKey = chartKey,
+                        hapticsEnabled = hapticsEnabled,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 图表 2：交互式占比环图（点击扇区微扩 + 切换环心文字）
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    InteractiveDonutChartCard(
+                        subjectItems = subjectItems,
+                        totalSeconds = totalSeconds,
+                        chartKey = chartKey,
+                        hapticsEnabled = hapticsEnabled,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 图表 3：近 7 天 / 近 30 天趋势折线图（绘出动画 + 手指滑动气泡与轻震）
+            Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                InteractiveTrendLineChartCard(
+                    points7Days = points7Days,
+                    points30Days = points30Days,
+                    filterKey = stageFilterKey,
+                    hapticsEnabled = hapticsEnabled,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 图表 4：打卡热力图（波纹淡入 + 点击查看当天明细）
+            Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                StudyHeatmapCard(
+                    sessions = stageFilteredSessions,
+                    allSubjectsMap = allSubjectsMap,
+                    filterKey = stageFilterKey,
+                    hapticsEnabled = hapticsEnabled,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+    }
+}
+
+@Composable
+private fun StageFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.luobiPressFeedback(onClick = onClick),
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) LuoBiColors.AccentPineSoft else LuoBiColors.CardIvory,
+        border = BorderStroke(
+            1.dp,
+            if (selected) LuoBiColors.AccentPine.copy(alpha = 0.5f) else LuoBiColors.DividerStroke,
+        ),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun AnalyticsEmptyCard(
+    isCompletelyEmpty: Boolean,
+    onStartFocusClick: () -> Unit,
+    onLoadDemoData: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = LuoBiColors.CardIvory,
+        border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            LuoBiEmptyIllustration(
+                kind = EmptyIllustrationKind.ANALYTICS_CHART,
+                modifier = Modifier.size(96.dp),
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "还没有专注时长记录",
+                style = MaterialTheme.typography.titleLarge,
+                color = LuoBiColors.InkPrimary,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "完成一轮专注计时或补录离线学习后，分科柱状图、占比环图、趋势折线与打卡热力图都会在这里悄然生长。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = LuoBiColors.InkSecondary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .luobiPressFeedback(onClick = onStartFocusClick),
+                shape = RoundedCornerShape(14.dp),
+                color = LuoBiColors.AccentPine,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "去开启第一轮专注",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = LuoBiColors.CardIvory,
+                    )
+                }
+            }
+            if (isCompletelyEmpty) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .luobiPressFeedback(onClick = onLoadDemoData),
+                    shape = RoundedCornerShape(14.dp),
+                    color = LuoBiColors.SecondaryFill,
+                    border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "载入演示数据预览动效图表",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = LuoBiColors.InkPrimary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

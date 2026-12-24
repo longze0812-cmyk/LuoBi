@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.luobi.app.data.local.dao.StudySessionDao
+import com.luobi.app.data.local.dao.SubjectDao
+import com.luobi.app.data.local.dao.TodayDao
 
 @Database(
     entities = [
@@ -24,6 +27,10 @@ import androidx.room.RoomDatabase
     exportSchema = false,
 )
 abstract class LuoBiDatabase : RoomDatabase() {
+    abstract fun subjectDao(): SubjectDao
+    abstract fun studySessionDao(): StudySessionDao
+    abstract fun todayDao(): TodayDao
+
     companion object {
         @Volatile
         private var instance: LuoBiDatabase? = null
