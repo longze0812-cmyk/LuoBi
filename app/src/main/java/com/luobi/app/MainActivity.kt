@@ -88,17 +88,17 @@ fun LuoBiAppShell(
                     )
                     LuoBiDestination.CALENDAR -> StagePlaceholderScreen(
                         title = "日历",
-                        subtitle = "月/周手势切换、待办顺延、计时轴与每日复盘印记",
+                        subtitle = "月/周手势切换、待办顺延\n计时轴与每日一分钟复盘",
                         stageHint = "阶段 3 上线",
                     )
                     LuoBiDestination.ANALYTICS -> StagePlaceholderScreen(
                         title = "分析",
-                        subtitle = "分科时长图表、趋势折线、热力图与周复盘信笺",
+                        subtitle = "分科时长图表、学习趋势折线\n打卡热力图与周复盘信笺",
                         stageHint = "阶段 2 / 4 上线",
                     )
                     LuoBiDestination.RESOURCES -> StagePlaceholderScreen(
                         title = "资料",
-                        subtitle = "分类文件夹、PDF/Word 阅览、网址卡片与私密锁",
+                        subtitle = "多级分类文件夹、PDF / Word 阅览\n网址收藏卡片与本地私密锁",
                         stageHint = "阶段 4 上线",
                     )
                 }

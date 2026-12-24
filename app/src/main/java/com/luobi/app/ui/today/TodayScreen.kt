@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -66,6 +67,8 @@ import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.LuoBiSubjectPalette
 import com.luobi.app.ui.theme.LuoBiTheme
 import com.luobi.app.ui.theme.tabular
+import java.time.DayOfWeek
+import java.time.LocalDate
 
 data class PreviewSubject(
     val id: Long,
@@ -101,6 +104,7 @@ fun TodayScreen(
     val haptic = rememberLuoBiHaptic(enabled = true)
     var selectedSubject by remember { mutableStateOf(sampleSubjects.first()) }
     var firstThingDone by remember { mutableStateOf(false) }
+    var isReviewCompleted by remember(reviewCompleted) { mutableStateOf(reviewCompleted) }
 
     val todos = remember {
         mutableStateListOf(
@@ -128,13 +132,14 @@ fun TodayScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
+                val todayDateText = remember { formatChineseDate(LocalDate.now()) }
                 Text(
                     text = "落笔",
                     style = MaterialTheme.typography.headlineMedium,
                     color = LuoBiColors.InkPrimary,
                 )
                 Text(
-                    text = "12 月 24 日 · 星期四",
+                    text = todayDateText,
                     style = MaterialTheme.typography.labelMedium,
                     color = LuoBiColors.InkSecondary,
                 )
@@ -211,12 +216,16 @@ fun TodayScreen(
             },
         )
 
-        // 晚间复盘轻提示（预览态）
+        // 晚间复盘轻提示（预览态：阶段1支持点击切换「待复盘/已落印」效果）
         if (showEveningPrompt) {
             Spacer(modifier = Modifier.height(14.dp))
             EveningReviewPromptCard(
-                isCompleted = reviewCompleted,
-                onClick = onEveningReviewClick,
+                isCompleted = isReviewCompleted,
+                onClick = {
+                    haptic.stamp()
+                    isReviewCompleted = !isReviewCompleted
+                    onEveningReviewClick()
+                },
             )
         }
 
@@ -430,7 +439,7 @@ private fun FocusHeroCard(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
-                modifier = Modifier.size(168.dp),
+                modifier = Modifier.size(180.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -597,30 +606,25 @@ private fun FirstThingCard(
                     color = LuoBiColors.InkSecondary,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Box(contentAlignment = Alignment.CenterStart) {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LuoBiColors.InkPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (strikeProgress > 0f) {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(16.dp),
-                        ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LuoBiColors.InkPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.drawWithContent {
+                        drawContent()
+                        if (strikeProgress > 0f) {
                             drawLine(
-                                color = LuoBiColors.InkPrimary.copy(alpha = 0.7f),
+                                color = LuoBiColors.InkPrimary.copy(alpha = 0.72f),
                                 start = Offset(0f, size.height / 2f),
                                 end = Offset(size.width * strikeProgress, size.height / 2f),
                                 strokeWidth = 1.4.dp.toPx(),
                                 cap = StrokeCap.Round,
                             )
                         }
-                    }
-                }
+                    },
+                )
             }
         }
     }
@@ -738,20 +742,15 @@ private fun TodoPreviewRow(
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Box(contentAlignment = Alignment.CenterStart) {
-                Text(
-                    text = todo.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = LuoBiColors.InkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (strikeProgress > 0f) {
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(16.dp),
-                    ) {
+            Text(
+                text = todo.title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = LuoBiColors.InkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.drawWithContent {
+                    drawContent()
+                    if (strikeProgress > 0f) {
                         drawLine(
                             color = LuoBiColors.InkPrimary.copy(alpha = 0.72f),
                             start = Offset(0f, size.height / 2f),
@@ -760,8 +759,8 @@ private fun TodoPreviewRow(
                             cap = StrokeCap.Round,
                         )
                     }
-                }
-            }
+                },
+            )
             Text(
                 text = todo.subjectName,
                 style = MaterialTheme.typography.labelSmall,
@@ -769,6 +768,19 @@ private fun TodoPreviewRow(
             )
         }
     }
+}
+
+private fun formatChineseDate(date: LocalDate): String {
+    val weekDay = when (date.dayOfWeek) {
+        DayOfWeek.MONDAY -> "星期一"
+        DayOfWeek.TUESDAY -> "星期二"
+        DayOfWeek.WEDNESDAY -> "星期三"
+        DayOfWeek.THURSDAY -> "星期四"
+        DayOfWeek.FRIDAY -> "星期五"
+        DayOfWeek.SATURDAY -> "星期六"
+        DayOfWeek.SUNDAY -> "星期日"
+    }
+    return "${date.monthValue} 月 ${date.dayOfMonth} 日 · $weekDay"
 }
 
 @Preview(

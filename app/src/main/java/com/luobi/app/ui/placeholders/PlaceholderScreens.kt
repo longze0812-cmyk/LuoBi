@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.luobi.app.ui.theme.LuoBiColors
 
@@ -53,6 +54,7 @@ fun StagePlaceholderScreen(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = LuoBiColors.InkSecondary,
+                    textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(18.dp))
                 Surface(
