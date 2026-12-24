@@ -110,6 +110,7 @@ fun SettingsScreen(
     onUpdateHaptics: (Boolean) -> Unit,
     onUpdateEveningReminder: (enabled: Boolean, hour: Int, minute: Int) -> Unit,
     onUpdateBackupReminder: (Boolean) -> Unit,
+    onOpenGoalScreen: () -> Unit,
     onSavePrimaryGoal: (title: String, targetDate: LocalDate, motto: String) -> Unit,
     onRequestExportBackup: () -> Unit,
     onRequestImportBackup: () -> Unit,
@@ -907,14 +908,14 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .luobiPressFeedback { showGoalEditor = true }
+                                .luobiPressFeedback { onOpenGoalScreen() }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "首页主目标倒计时",
+                                    text = "首页主目标倒计时与背景照",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = LuoBiColors.InkPrimary,
                                 )
@@ -923,9 +924,10 @@ fun SettingsScreen(
                                         LocalDate.now(),
                                         LocalDate.ofEpochDay(primaryGoal.targetDateEpochDay),
                                     ).coerceAtLeast(0L)
-                                    "${primaryGoal.title} · 还有 $daysLeft 天"
+                                    val bgTag = if (prefs.goalBgPhotoPath.isNotBlank()) " · 已设背景照" else ""
+                                    "${primaryGoal.title} · 还有 $daysLeft 天$bgTag"
                                 } else {
-                                    "未设定目标，点击添加"
+                                    "未设定目标，点击进入专属目标页添加"
                                 }
                                 Text(
                                     text = desc,
@@ -934,7 +936,7 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = "编辑",
+                                text = "进入",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = LuoBiColors.AccentPine,
                             )

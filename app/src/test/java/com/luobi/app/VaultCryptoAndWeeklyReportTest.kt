@@ -10,6 +10,9 @@ import com.luobi.app.security.SecretVaultManager
 import com.luobi.app.security.VaultCrypto
 import com.luobi.app.ui.calendar.buildWeeklyPlainTextReport
 import com.luobi.app.ui.calendar.computeWeeklyMetrics
+import com.luobi.app.ui.goal.GoalPosterAspect
+import com.luobi.app.ui.goal.GoalPosterRenderer
+import com.luobi.app.ui.goal.GoalPosterSpec
 import com.luobi.app.ui.resources.evaluatePassphraseStrength
 import com.luobi.app.ui.resources.sanitizeResourcePreviewSnippet
 import kotlinx.coroutines.runBlocking
@@ -170,5 +173,29 @@ class VaultCryptoAndWeeklyReportTest {
         assertEquals(day2, segments[1].date)
         assertEquals(15L * 60L, segments[1].durationSeconds)
         assertEquals(35L * 60L, segments.sumOf { it.durationSeconds })
+    }
+
+    @Test
+    fun goalPosterSpecComputesCountdownDaysAndScrimLevelsSafely() {
+        val today = LocalDate.of(2026, 12, 25)
+        val futureSpec = GoalPosterSpec(
+            title = "考研初试",
+            targetDate = today.plusDays(128),
+            today = today,
+            motto = "静水流深，一日一进",
+            bgPhotoRelativePath = "",
+            scrimLevel = 1,
+            aspect = GoalPosterAspect.fromId("3:4"),
+        )
+        assertEquals(128, futureSpec.daysRemaining)
+        assertEquals(1080, futureSpec.aspect.widthPx)
+        assertEquals(1440, futureSpec.aspect.heightPx)
+
+        val pastSpec = futureSpec.copy(targetDate = today.minusDays(5))
+        assertEquals("Past target date should clamp cleanly at 0 days", 0, pastSpec.daysRemaining)
+
+        val (lightTop, _, _) = GoalPosterRenderer.scrimAlphasForLevel(0)
+        val (darkTop, _, _) = GoalPosterRenderer.scrimAlphasForLevel(2)
+        assertTrue("Darker scrim must have higher alpha than light scrim", darkTop > lightTop)
     }
 }

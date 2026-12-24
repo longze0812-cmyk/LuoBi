@@ -3,6 +3,9 @@
     <cache-path
         name="camera_tmp"
         path="camera_tmp/" />
+    <cache-path
+        name="shared_posters"
+        path="shared_posters/" />
     <files-path
         name="luobi_photos"
         path="luobi_photos/" />

@@ -34,4 +34,9 @@ object LuoBiPrefKeys {
     val VAULT_AUTO_LOCK_SECONDS = intPreferencesKey("vault_auto_lock_seconds")
     val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
     val VAULT_BIOMETRIC_WRAPPED_KEY = stringPreferencesKey("vault_biometric_wrapped_key")
+
+    // Stage 5: Long-term Goal Background Photo & Poster Preferences
+    val GOAL_BG_PHOTO_PATH = stringPreferencesKey("goal_bg_photo_path")
+    val GOAL_BG_SCRIM_LEVEL = intPreferencesKey("goal_bg_scrim_level") // 0 = 清透, 1 = 适中, 2 = 深邃
+    val GOAL_POSTER_RATIO = stringPreferencesKey("goal_poster_ratio") // "3:4", "1:1", "9:16"
 }

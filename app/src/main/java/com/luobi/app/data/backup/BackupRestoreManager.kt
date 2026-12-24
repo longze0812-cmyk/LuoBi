@@ -196,6 +196,10 @@ class BackupRestoreManager(
             // 跨设备可恢复的 PBKDF2 盐与校验密文（绝不含明文口令，亦不导出本机 Keystore 包装密钥）
             put("vaultSaltB64", prefs[LuoBiPrefKeys.VAULT_SALT_B64] ?: "")
             put("vaultVerifierB64", prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] ?: "")
+            // 目标倒计时背景照片路径与风格
+            put("goalBgPhotoPath", prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH] ?: "")
+            put("goalBgScrimLevel", prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] ?: 1)
+            put("goalPosterRatio", prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] ?: "3:4")
         }
 
         val manifestJson = JSONObject().apply {
@@ -509,6 +513,14 @@ class BackupRestoreManager(
                         prefs.remove(LuoBiPrefKeys.VAULT_SALT_B64)
                         prefs.remove(LuoBiPrefKeys.VAULT_VERIFIER_B64)
                     }
+                    val goalBg = pObj.optString("goalBgPhotoPath", "")
+                    if (goalBg.isNotBlank()) {
+                        prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH] = goalBg
+                    } else {
+                        prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
+                    }
+                    prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = pObj.optInt("goalBgScrimLevel", 1).coerceIn(0, 2)
+                    prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] = pObj.optString("goalPosterRatio", "3:4")
                 }
                 prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
                 prefs[LuoBiPrefKeys.LAST_BACKUP_MILLIS] = inspect.exportedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()

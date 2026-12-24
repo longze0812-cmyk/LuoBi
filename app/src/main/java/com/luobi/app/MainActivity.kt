@@ -73,6 +73,7 @@ import com.luobi.app.ui.calendar.DailyReviewBottomSheet
 import com.luobi.app.ui.calendar.PhotoFullscreenViewerDialog
 import com.luobi.app.ui.calendar.TodoEditorBottomSheet
 import com.luobi.app.ui.components.LocalTodayDate
+import com.luobi.app.ui.goal.GoalManagementScreen
 import com.luobi.app.ui.motion.LuoBiKeepAliveTabHost
 import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.rememberReduceMotion
@@ -99,6 +100,7 @@ import java.time.LocalDate
 
 enum class OverlayScreen {
     NONE,
+    GOAL,
     SUBJECTS,
     FOCUS_TIMER,
     ALL_TODOS,
@@ -239,6 +241,7 @@ fun LuoBiAppRoot(
 
     var currentDestination by remember { mutableStateOf(LuoBiDestination.TODAY) }
     var overlayScreen by remember { mutableStateOf(OverlayScreen.NONE) }
+    var goalReturnOverlay by remember { mutableStateOf(OverlayScreen.NONE) }
 
     // 全局复用的阶段 3 抽屉 / 全屏看图状态
     var todoEditorRequest by remember { mutableStateOf<Pair<TodoEntity?, LocalDate>?>(null) }
@@ -293,7 +296,9 @@ fun LuoBiAppRoot(
             noteViewerRequest != null -> noteViewerRequest = null
             pdfViewerItem != null -> pdfViewerItem = null
             wordViewerItem != null -> wordViewerItem = null
-            overlayScreen != OverlayScreen.NONE -> overlayScreen = OverlayScreen.NONE
+            overlayScreen != OverlayScreen.NONE -> {
+                overlayScreen = if (overlayScreen == OverlayScreen.GOAL) goalReturnOverlay else OverlayScreen.NONE
+            }
         }
     }
 
@@ -506,6 +511,31 @@ fun LuoBiAppRoot(
             label = "root_overlay_transition",
         ) { overlay ->
             when (overlay) {
+                OverlayScreen.GOAL -> {
+                    GoalManagementScreen(
+                        primaryGoal = primaryGoal,
+                        initialMotto = prefs.goalMotto,
+                        initialBgPhotoPath = prefs.goalBgPhotoPath,
+                        initialScrimLevel = prefs.goalBgScrimLevel,
+                        initialPosterRatio = prefs.goalPosterRatio,
+                        hapticsEnabled = prefs.hapticsEnabled,
+                        onImportBgPhoto = { uri -> repository.importGoalBackgroundPhoto(uri) },
+                        onDiscardTempPhoto = { path -> repository.discardTempGoalPhoto(path) },
+                        onSaveGoal = { title, targetDate, motto, bgPath, scrim, ratio ->
+                            repository.savePrimaryGoalWithStyle(
+                                title = title,
+                                targetDate = targetDate,
+                                motto = motto,
+                                bgPhotoPath = bgPath,
+                                scrimLevel = scrim,
+                                posterRatio = ratio,
+                            )
+                        },
+                        onClearGoal = { repository.clearPrimaryGoal() },
+                        onBack = { overlayScreen = goalReturnOverlay },
+                    )
+                }
+
                 OverlayScreen.SUBJECTS -> {
                     SubjectManagementScreen(
                         groups = allGroups,
@@ -670,6 +700,10 @@ fun LuoBiAppRoot(
                         onUpdateBackupReminder = { enabled ->
                             scope.launch { repository.setBackupReminderEnabled(enabled) }
                         },
+                        onOpenGoalScreen = {
+                            goalReturnOverlay = OverlayScreen.SETTINGS
+                            overlayScreen = OverlayScreen.GOAL
+                        },
                         onSavePrimaryGoal = { title, targetDate, motto ->
                             scope.launch { repository.savePrimaryGoal(title, targetDate, motto) }
                         },
@@ -779,6 +813,8 @@ fun LuoBiAppRoot(
                                             today = today,
                                             primaryGoal = primaryGoal,
                                             goalMotto = prefs.goalMotto,
+                                            goalBgPhotoPath = prefs.goalBgPhotoPath,
+                                            goalBgScrimLevel = prefs.goalBgScrimLevel,
                                             activeSubjects = activeSubjects,
                                             allSubjectsMap = allSubjectsMap,
                                             selectedSubjectId = prefs.selectedSubjectId,
@@ -841,6 +877,10 @@ fun LuoBiAppRoot(
                                             },
                                             onSubjectsClick = {
                                                 overlayScreen = OverlayScreen.SUBJECTS
+                                            },
+                                            onGoalClick = {
+                                                goalReturnOverlay = OverlayScreen.NONE
+                                                overlayScreen = OverlayScreen.GOAL
                                             },
                                             onSettingsClick = {
                                                 overlayScreen = OverlayScreen.SETTINGS

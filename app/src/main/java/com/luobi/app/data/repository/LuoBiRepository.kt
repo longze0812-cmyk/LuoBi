@@ -62,6 +62,10 @@ data class AppPreferencesState(
     val vaultSaltB64: String = "",
     val vaultVerifierB64: String = "",
     val vaultBiometricWrappedKey: String = "",
+    // Stage 5: Goal background photo & poster styling
+    val goalBgPhotoPath: String = "",
+    val goalBgScrimLevel: Int = 1,
+    val goalPosterRatio: String = "3:4",
 )
 
 data class LocalStorageStats(
@@ -116,6 +120,9 @@ class LuoBiRepository(
             vaultSaltB64 = salt,
             vaultVerifierB64 = verifier,
             vaultBiometricWrappedKey = prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY].orEmpty(),
+            goalBgPhotoPath = prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH].orEmpty(),
+            goalBgScrimLevel = (prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] ?: 1).coerceIn(0, 2),
+            goalPosterRatio = prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] ?: "3:4",
         )
     }
 
@@ -221,6 +228,8 @@ class LuoBiRepository(
             prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] = verifier
             prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
             prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+            prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
+            prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = 1
         }
         return true
     }
@@ -616,7 +625,9 @@ class LuoBiRepository(
             val size = if (child.isDirectory) dirSizeBytes(child) else child.length()
             if (child.deleteRecursively()) freed += size
         }
-        val referencedPhotos = calendarReviewDao.getAllReferencedPaths().toSet()
+        val referencedPhotos = calendarReviewDao.getAllReferencedPaths().toMutableSet()
+        val activeGoalBg = preferencesFlow.first().goalBgPhotoPath
+        if (activeGoalBg.isNotBlank()) referencedPhotos += activeGoalBg
         LocalPhotoManager.photosDir(context).listFiles()?.forEach { f ->
             if (f.isFile) {
                 val rel = "${LocalPhotoManager.PHOTO_DIR_NAME}/${f.name}"
@@ -895,6 +906,64 @@ class LuoBiRepository(
         setGoalMotto(motto)
     }
 
+    suspend fun savePrimaryGoalWithStyle(
+        title: String,
+        targetDate: LocalDate,
+        motto: String,
+        bgPhotoPath: String,
+        scrimLevel: Int,
+        posterRatio: String,
+    ) {
+        val oldBgPath = preferencesFlow.first().goalBgPhotoPath
+        val cleanBg = bgPhotoPath.trim()
+        database.withTransaction {
+            todayDao.deleteAllGoals()
+            todayDao.insertGoal(
+                GoalEntity(
+                    title = title.trim(),
+                    targetDateEpochDay = targetDate.toEpochDay(),
+                    isPrimary = true,
+                    isHidden = false,
+                    sortOrder = 0,
+                ),
+            )
+        }
+        dataStore.edit { prefs ->
+            prefs[LuoBiPrefKeys.GOAL_MOTTO] = motto.trim()
+            prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH] = cleanBg
+            prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = scrimLevel.coerceIn(0, 2)
+            prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] = posterRatio
+        }
+        if (oldBgPath.isNotBlank() && oldBgPath != cleanBg) {
+            finalizeDeletedPhotoFiles(listOf(oldBgPath))
+        }
+    }
+
+    suspend fun clearPrimaryGoal() {
+        val oldBgPath = preferencesFlow.first().goalBgPhotoPath
+        database.withTransaction {
+            todayDao.deleteAllGoals()
+        }
+        dataStore.edit { prefs ->
+            prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
+        }
+        if (oldBgPath.isNotBlank()) {
+            finalizeDeletedPhotoFiles(listOf(oldBgPath))
+        }
+    }
+
+    suspend fun importGoalBackgroundPhoto(uri: Uri): String? {
+        return LocalPhotoManager.importAndCompressUri(context, uri)
+    }
+
+    suspend fun discardTempGoalPhoto(relativePath: String) {
+        if (relativePath.isBlank()) return
+        val activeBg = preferencesFlow.first().goalBgPhotoPath
+        if (relativePath != activeBg) {
+            finalizeDeletedPhotoFiles(listOf(relativePath))
+        }
+    }
+
     // --- Todos & Photos (Stage 3 Full Offline System) ---
 
     suspend fun importLocalPhotos(uris: List<Uri>): List<String> {
@@ -1125,15 +1194,18 @@ class LuoBiRepository(
     }
 
     suspend fun finalizeDeletedPhotoFiles(relativePaths: List<String>) {
+        val activeGoalBg = preferencesFlow.first().goalBgPhotoPath
         relativePaths.distinct().forEach { path ->
-            if (calendarReviewDao.countReferencesForPath(path) == 0) {
+            if (path != activeGoalBg && calendarReviewDao.countReferencesForPath(path) == 0) {
                 LocalPhotoManager.deleteFileQuietly(context, path)
             }
         }
     }
 
     suspend fun cleanupOrphanPhotos(protectedPaths: Set<String> = emptySet()) {
-        val referenced = calendarReviewDao.getAllReferencedPaths().toSet()
+        val referenced = calendarReviewDao.getAllReferencedPaths().toMutableSet()
+        val activeGoalBg = preferencesFlow.first().goalBgPhotoPath
+        if (activeGoalBg.isNotBlank()) referenced += activeGoalBg
         LocalPhotoManager.pruneOrphanFiles(context, referenced, protectedPaths)
     }
 
@@ -1946,6 +2018,8 @@ class LuoBiRepository(
             prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] = -1L
             prefs[LuoBiPrefKeys.DEMO_DATA_LOADED] = true
             prefs[LuoBiPrefKeys.GOAL_MOTTO] = "静水流深，一日一进"
+            prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
+            prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = 1
         }
     }
 
@@ -1979,6 +2053,8 @@ class LuoBiRepository(
             prefs.remove(LuoBiPrefKeys.VAULT_VERIFIER_B64)
             prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
             prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+            prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
+            prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = 1
         }
     }
 

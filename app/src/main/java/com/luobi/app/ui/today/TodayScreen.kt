@@ -54,15 +54,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.GoalEntity
+import com.luobi.app.data.local.LocalPhotoManager
 import com.luobi.app.data.local.PhotoAttachmentEntity
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.TodoEntity
@@ -74,6 +79,7 @@ import com.luobi.app.ui.components.LuoBiEmptyIllustration
 import com.luobi.app.ui.components.formatChineseDate
 import com.luobi.app.ui.components.formatTimerClock
 import com.luobi.app.ui.components.subjectColorOptionOf
+import com.luobi.app.ui.goal.GoalPosterRenderer
 import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
@@ -88,6 +94,8 @@ fun TodayScreen(
     today: LocalDate = LocalDate.now(),
     primaryGoal: GoalEntity?,
     goalMotto: String,
+    goalBgPhotoPath: String = "",
+    goalBgScrimLevel: Int = 1,
     activeSubjects: List<SubjectEntity>,
     allSubjectsMap: Map<Long, SubjectEntity>,
     selectedSubjectId: Long?,
@@ -115,6 +123,7 @@ fun TodayScreen(
     onOpenAddTodo: () -> Unit,
     onOpenAllTodos: () -> Unit,
     onSubjectsClick: () -> Unit,
+    onGoalClick: () -> Unit,
     onSettingsClick: () -> Unit,
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
@@ -254,7 +263,7 @@ fun TodayScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 主目标倒计时卡片
+        // 主目标倒计时卡片（点击直达独立「长期目标与照片倒计时」页面，支持激励照片背景）
         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
             if (primaryGoal != null) {
                 val daysLeft = ChronoUnit.DAYS.between(
@@ -265,10 +274,12 @@ fun TodayScreen(
                     title = primaryGoal.title,
                     daysRemaining = daysLeft,
                     subtitle = goalMotto.ifBlank { "静水流深，一日一进" },
-                    onClick = onSettingsClick,
+                    bgPhotoPath = goalBgPhotoPath,
+                    scrimLevel = goalBgScrimLevel,
+                    onClick = onGoalClick,
                 )
             } else {
-                EmptyGoalCard(onClick = onSettingsClick)
+                EmptyGoalCard(onClick = onGoalClick)
             }
         }
 
@@ -352,7 +363,7 @@ fun TodayScreen(
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 OnboardingEmptyCard(
                     onCreateSubject = onSubjectsClick,
-                    onOpenGoalSettings = onSettingsClick,
+                    onOpenGoalSettings = onGoalClick,
                 )
             }
         }
@@ -583,69 +594,170 @@ private fun GoalCountdownCard(
     title: String,
     daysRemaining: Int,
     subtitle: String,
+    bgPhotoPath: String,
+    scrimLevel: Int,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val bgFile = remember(bgPhotoPath) {
+        if (bgPhotoPath.isBlank()) null
+        else LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
+    }
+    val hasPhoto = bgFile != null
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .luobiPressFeedback(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         color = LuoBiColors.CardIvory,
-        border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasPhoto) LuoBiColors.InkPrimary.copy(alpha = 0.14f) else LuoBiColors.DividerStroke,
+        ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(LuoBiColors.StampVermilion),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+        if (bgFile != null) {
+            val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(scrimLevel)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp),
+            ) {
+                AsyncImage(
+                    model = bgFile,
+                    contentDescription = "目标倒计时背景照",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to Color(0xFF14120F).copy(alpha = botA),
+                                0.55f to Color(0xFF161310).copy(alpha = midA),
+                                1f to Color(0xFF14120F).copy(alpha = (topA + 0.18f).coerceAtMost(0.85f)),
+                            ),
+                        ),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE78E78)),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color(0xFFFFFDF9),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 15.dp),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = "还有 ",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                            modifier = Modifier.padding(bottom = 5.dp),
+                        )
+                        Text(
+                            text = daysRemaining.toString(),
+                            style = MaterialTheme.typography.displayLarge.tabular().copy(
+                                fontSize = 34.sp,
+                                lineHeight = 38.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = Color(0xFFFFFDF9),
+                        )
+                        Text(
+                            text = " 天",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFF4EEE4).copy(alpha = 0.90f),
+                            modifier = Modifier.padding(bottom = 5.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(LuoBiColors.StampVermilion),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LuoBiColors.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = LuoBiColors.InkPrimary,
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LuoBiColors.InkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 15.dp),
                     )
                 }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LuoBiColors.InkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 15.dp),
-                )
-            }
 
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = "还有 ",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LuoBiColors.InkSecondary,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
-                Text(
-                    text = daysRemaining.toString(),
-                    style = MaterialTheme.typography.displayLarge.tabular().copy(fontSize = 30.sp, lineHeight = 34.sp),
-                    color = LuoBiColors.StampVermilion,
-                )
-                Text(
-                    text = " 天",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LuoBiColors.InkSecondary,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = "还有 ",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LuoBiColors.InkSecondary,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                    Text(
+                        text = daysRemaining.toString(),
+                        style = MaterialTheme.typography.displayLarge.tabular().copy(fontSize = 30.sp, lineHeight = 34.sp),
+                        color = LuoBiColors.StampVermilion,
+                    )
+                    Text(
+                        text = " 天",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LuoBiColors.InkSecondary,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
             }
         }
     }
@@ -676,7 +788,7 @@ private fun EmptyGoalCard(onClick: () -> Unit) {
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "点此记下考研、考公或任意重要节点倒计时",
+                    text = "记下考研、考公倒计时，可设激励背景照并存图发朋友圈",
                     style = MaterialTheme.typography.labelMedium,
                     color = LuoBiColors.InkSecondary,
                 )
