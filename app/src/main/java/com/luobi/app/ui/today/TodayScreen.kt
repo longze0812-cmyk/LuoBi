@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,33 +31,26 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -71,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.GoalEntity
+import com.luobi.app.data.local.PhotoAttachmentEntity
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.timer.FocusTimerUiState
@@ -100,10 +93,12 @@ fun TodayScreen(
     todayTotalSeconds: Long,
     dailyGoalMinutes: Int,
     streakDays: Int,
-    firstThingText: String?,
-    firstThingDone: Boolean,
+    firstThingTodo: TodoEntity?,
+    fallbackFirstThingText: String?,
+    fallbackFirstThingDone: Boolean,
     todayReview: DailyReviewEntity?,
     todayTodos: List<TodoEntity>,
+    photosByTodoId: Map<Long, List<PhotoAttachmentEntity>>,
     timerState: FocusTimerUiState,
     hapticsEnabled: Boolean,
     hasAnyHistoricalData: Boolean,
@@ -111,10 +106,12 @@ fun TodayScreen(
     onStartSprintClick: (SubjectEntity?) -> Unit,
     onResumeActiveTimerClick: () -> Unit,
     onToggleFirstThing: () -> Unit,
-    onSaveQuickReview: (stamp: String, summary: String, nextFirstThing: String) -> Unit,
+    onEditFirstThingTodo: (TodoEntity) -> Unit,
+    onOpenDailyReview: () -> Unit,
     onToggleTodo: (TodoEntity) -> Unit,
-    onAddTodo: (title: String, subjectId: Long?) -> Unit,
-    onNavigateToCalendar: () -> Unit,
+    onOpenTodoDetail: (TodoEntity) -> Unit,
+    onOpenAddTodo: () -> Unit,
+    onOpenAllTodos: () -> Unit,
     onSubjectsClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onLoadDemoData: () -> Unit,
@@ -123,14 +120,19 @@ fun TodayScreen(
     val selectedSubject = activeSubjects.firstOrNull { it.id == selectedSubjectId }
         ?: activeSubjects.firstOrNull()
 
-    var showAddTodoDialog by remember { mutableStateOf(false) }
-    var showQuickReviewSheet by remember { mutableStateOf(false) }
-
     val scrollState = rememberScrollState()
     val today = remember { LocalDate.now() }
     val todayDateText = remember(today) { formatChineseDate(today) }
     val todayFocusedMinutes = (todayTotalSeconds / 60L).toInt()
     val isFirstInstallEmpty = activeSubjects.isEmpty() && !hasAnyHistoricalData
+
+    val resolvedFirstThingText = firstThingTodo?.title ?: fallbackFirstThingText
+    val resolvedFirstThingDone = firstThingTodo?.isDone ?: fallbackFirstThingDone
+    // 顶部专属卡已展示「坐下第一件事」时，下方「今日重点」仅展示其余待办避免重复
+    val focusTodos = remember(todayTodos, firstThingTodo) {
+        if (firstThingTodo != null) todayTodos.filter { it.id != firstThingTodo.id }
+        else todayTodos
+    }
 
     Column(
         modifier = Modifier
@@ -216,7 +218,7 @@ fun TodayScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 主目标倒计时卡片（真实 Room 数据；空态可轻触去设置）
+        // 主目标倒计时卡片
         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
             if (primaryGoal != null) {
                 val daysLeft = ChronoUnit.DAYS.between(
@@ -236,7 +238,7 @@ fun TodayScreen(
 
         Spacer(modifier = Modifier.height(11.dp))
 
-        // 科目快捷切换胶囊：独立全宽 LazyRow，5-8 科及长名称均顺滑横滑、不挤压不换行
+        // 科目快捷切换胶囊：独立全宽 LazyRow
         if (activeSubjects.isNotEmpty()) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -287,7 +289,7 @@ fun TodayScreen(
 
         Spacer(modifier = Modifier.height(11.dp))
 
-        // 核心专注卡（收紧内边距与圆环尺寸，并明确口径为「今日全科已专注」）
+        // 核心专注卡
         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
             FocusHeroCard(
                 focusedMinutes = todayFocusedMinutes,
@@ -308,7 +310,7 @@ fun TodayScreen(
             )
         }
 
-        // 全新空状态轻引导卡片（仅在完全无科目且无历史数据时出现）
+        // 全新空状态轻引导卡片
         if (isFirstInstallEmpty) {
             Spacer(modifier = Modifier.height(12.dp))
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
@@ -322,33 +324,36 @@ fun TodayScreen(
             }
         }
 
-        // 「坐下第一件事」：亮净象牙白底 + 左侧细黛青竖条提示重点；划掉后再柔和变淡下沉
-        if (!firstThingText.isNullOrBlank()) {
+        // 「坐下第一件事」：解除双重 alpha 叠乘，确保 2–3 行文字均有清晰完整的逐行墨线划过
+        if (!resolvedFirstThingText.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 FirstThingCard(
-                    text = firstThingText,
-                    isDone = firstThingDone,
+                    text = resolvedFirstThingText,
+                    isDone = resolvedFirstThingDone,
+                    hasNoteOrPhoto = firstThingTodo != null &&
+                        (firstThingTodo.note.isNotBlank() || photosByTodoId[firstThingTodo.id].orEmpty().isNotEmpty()),
                     onToggle = {
                         haptic.confirm()
                         onToggleFirstThing()
                     },
+                    onEdit = firstThingTodo?.let { todo -> { onEditFirstThingTodo(todo) } },
                 )
             }
         }
 
-        // 晚间/每日复盘轻提示（落印态改为浅朱砂描边/低饱和淡红印章）
+        // 每日复盘轻提示（打通完整每日复盘抽屉与 4 档节奏词同步）
         Spacer(modifier = Modifier.height(10.dp))
         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
             EveningReviewPromptCard(
                 review = todayReview,
-                onClick = { showQuickReviewSheet = true },
+                onClick = onOpenDailyReview,
             )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // 今日重点待办（首屏完整舒适露出至少第 1 条，留出呼吸感不压边）
+        // 今日重点待办（接入真实 Room 待办 + 备注/照片角标 + 点击编辑抽屉 + 全部待办页）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -368,7 +373,7 @@ fun TodayScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .luobiPressFeedback { showAddTodoDialog = true }
+                        .luobiPressFeedback(onClick = onOpenAddTodo)
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -388,7 +393,7 @@ fun TodayScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .luobiPressFeedback(onClick = onNavigateToCalendar)
+                        .luobiPressFeedback(onClick = onOpenAllTodos)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -416,17 +421,17 @@ fun TodayScreen(
                 color = LuoBiColors.CardIvory,
                 border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
             ) {
-                if (todayTodos.isEmpty()) {
+                if (focusTodos.isEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .luobiPressFeedback { showAddTodoDialog = true }
+                            .luobiPressFeedback(onClick = onOpenAddTodo)
                             .padding(horizontal = 16.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "今日暂无待办，点此记下最要紧的 1–3 件事",
+                            text = "今日暂无更多重点待办，点此记下最要紧的 1–3 件事",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LuoBiColors.InkMuted,
                         )
@@ -439,20 +444,23 @@ fun TodayScreen(
                     }
                 } else {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        todayTodos.forEachIndexed { index, todo ->
+                        focusTodos.forEachIndexed { index, todo ->
                             val subjectName = todo.subjectId?.let { allSubjectsMap[it]?.name } ?: "常规"
                             val subjectColor = todo.subjectId?.let { allSubjectsMap[it]?.colorId }
                                 ?.let { subjectColorOptionOf(it).color }
+                            val photoCount = photosByTodoId[todo.id].orEmpty().size
                             TodoRow(
                                 todo = todo,
                                 subjectName = subjectName,
                                 subjectColor = subjectColor,
+                                photoCount = photoCount,
                                 onToggle = {
                                     haptic.confirm()
                                     onToggleTodo(todo)
                                 },
+                                onOpenDetail = { onOpenTodoDetail(todo) },
                             )
-                            if (index < todayTodos.lastIndex) {
+                            if (index < focusTodos.lastIndex) {
                                 HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.7f))
                             }
                         }
@@ -462,30 +470,6 @@ fun TodayScreen(
         }
 
         Spacer(modifier = Modifier.height(22.dp))
-    }
-
-    if (showAddTodoDialog) {
-        AddTodoDialog(
-            subjects = activeSubjects,
-            defaultSubjectId = selectedSubject?.id,
-            onDismiss = { showAddTodoDialog = false },
-            onAdd = { title, subjId ->
-                onAddTodo(title, subjId)
-                showAddTodoDialog = false
-            },
-        )
-    }
-
-    if (showQuickReviewSheet) {
-        QuickReviewStampSheet(
-            existing = todayReview,
-            onDismiss = { showQuickReviewSheet = false },
-            onSave = { stamp, summary, nextFirstThing ->
-                haptic.stamp()
-                onSaveQuickReview(stamp, summary, nextFirstThing)
-                showQuickReviewSheet = false
-            },
-        )
     }
 }
 
@@ -905,7 +889,7 @@ private fun OnboardingEmptyCard(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "新建你的学习科目即可开始计时；也可以先载入演示数据体验完整首页与图表，随时可在设置中一键清空。",
+                text = "新建你的学习科目即可开始计时；也可以先载入演示数据体验完整首页、日历待办与图表，随时可在设置中一键清空。",
                 style = MaterialTheme.typography.labelMedium,
                 color = LuoBiColors.InkSecondary,
             )
@@ -957,15 +941,17 @@ private fun OnboardingEmptyCard(
 }
 
 /**
- * 精修 #2：「坐下第一件事」
- * 未完成时为亮净象牙白（#FFFDF9）+ 细描边 + 左侧细黛青竖条提示重点；
- * 完成划掉后才柔和变淡下沉，并支持多行逐行墨线划过。
+ * 「坐下第一件事」卡片：
+ * 修复双重 alpha 叠乘问题——完成时仅弱化文字颜色本身，墨线保持高辨识度（0.76f / 1.65dp），
+ * 确保 2 行及 3 行文字逐行划墨线均清晰完整。
  */
 @Composable
 private fun FirstThingCard(
     text: String,
     isDone: Boolean,
+    hasNoteOrPhoto: Boolean,
     onToggle: () -> Unit,
+    onEdit: (() -> Unit)?,
 ) {
     val reduceMotion = rememberReduceMotion()
     val strikeProgress by animateFloatAsState(
@@ -973,10 +959,10 @@ private fun FirstThingCard(
         animationSpec = LuoBiMotion.visualSpec(durationMillis = 380, reduceMotion = reduceMotion),
         label = "first_thing_strike",
     )
-    val contentAlpha by animateFloatAsState(
-        targetValue = if (isDone) 0.50f else 1f,
+    val textColor by animateColorAsState(
+        targetValue = if (isDone) LuoBiColors.InkPrimary.copy(alpha = 0.50f) else LuoBiColors.InkPrimary,
         animationSpec = LuoBiMotion.visualSpec(durationMillis = 280, reduceMotion = reduceMotion),
-        label = "first_thing_alpha",
+        label = "first_thing_text",
     )
     val cardColor by animateColorAsState(
         targetValue = if (isDone) LuoBiColors.SecondaryFill.copy(alpha = 0.52f) else LuoBiColors.CardIvory,
@@ -1001,10 +987,9 @@ private fun FirstThingCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
-                .padding(start = 10.dp, end = 15.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 左侧细细的黛青色竖条提示重点
             Box(
                 modifier = Modifier
                     .width(3.dp)
@@ -1015,19 +1000,23 @@ private fun FirstThingCard(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .alpha(contentAlpha),
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
                         .size(19.dp)
                         .clip(CircleShape)
-                        .background(if (isDone) LuoBiColors.AccentPine else Color.Transparent)
+                        .background(
+                            if (isDone) LuoBiColors.AccentPine.copy(alpha = 0.72f) else Color.Transparent,
+                        )
                         .border(
                             width = 1.5.dp,
-                            color = if (isDone) LuoBiColors.AccentPine else LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                            color = if (isDone) {
+                                LuoBiColors.AccentPine.copy(alpha = 0.72f)
+                            } else {
+                                LuoBiColors.AccentPine.copy(alpha = 0.65f)
+                            },
                             shape = CircleShape,
                         ),
                     contentAlignment = Alignment.Center,
@@ -1043,20 +1032,45 @@ private fun FirstThingCard(
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "坐下第一件事",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isDone) LuoBiColors.InkMuted else LuoBiColors.AccentPine,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(modifier = Modifier.height(1.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "坐下第一件事",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDone) LuoBiColors.InkMuted else LuoBiColors.AccentPine,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (hasNoteOrPhoto) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "含备注",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = LuoBiColors.InkMuted,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                     InkStrikethroughText(
                         text = text,
                         strikeProgress = strikeProgress,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = LuoBiColors.InkPrimary,
-                        maxLines = 2,
+                        color = textColor,
+                        strokeColor = LuoBiColors.InkPrimary.copy(alpha = 0.76f),
+                        strokeWidth = 1.65.dp,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (onEdit != null) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "编辑坐下第一件事",
+                        tint = LuoBiColors.InkMuted,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
@@ -1064,11 +1078,6 @@ private fun FirstThingCard(
     }
 }
 
-/**
- * 精修 #3：「今日复盘已落印」印章改色
- * 未完成：实心朱砂「记」字 + 浅朱砂提醒卡片；
- * 已落印：书房仪式感的浅朱砂描边 + 低饱和淡红印章「印」，与实心朱砂清晰区分又呼应落印质感。
- */
 @Composable
 private fun EveningReviewPromptCard(
     review: DailyReviewEntity?,
@@ -1166,7 +1175,9 @@ private fun TodoRow(
     todo: TodoEntity,
     subjectName: String,
     subjectColor: Color?,
+    photoCount: Int,
     onToggle: () -> Unit,
+    onOpenDetail: () -> Unit,
 ) {
     val reduceMotion = rememberReduceMotion()
     val strikeProgress by animateFloatAsState(
@@ -1174,31 +1185,31 @@ private fun TodoRow(
         animationSpec = LuoBiMotion.visualSpec(durationMillis = 360, reduceMotion = reduceMotion),
         label = "todo_strike",
     )
-    val rowAlpha by animateFloatAsState(
-        targetValue = if (todo.isDone) 0.48f else 1f,
+    val textColor by animateColorAsState(
+        targetValue = if (todo.isDone) LuoBiColors.InkPrimary.copy(alpha = 0.48f) else LuoBiColors.InkPrimary,
         animationSpec = LuoBiMotion.visualSpec(durationMillis = 260, reduceMotion = reduceMotion),
-        label = "todo_alpha",
+        label = "todo_color",
     )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .luobiPressFeedback(onClick = onToggle)
-            .padding(vertical = 10.dp)
-            .alpha(rowAlpha),
+            .luobiPressFeedback(onClick = onOpenDetail)
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
             modifier = Modifier
                 .padding(top = 2.dp)
-                .size(20.dp)
+                .size(21.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(if (todo.isDone) LuoBiColors.AccentPine else Color.Transparent)
+                .background(if (todo.isDone) LuoBiColors.AccentPine.copy(alpha = 0.78f) else Color.Transparent)
                 .border(
                     width = 1.4.dp,
-                    color = if (todo.isDone) LuoBiColors.AccentPine else LuoBiColors.InkMuted,
+                    color = if (todo.isDone) LuoBiColors.AccentPine.copy(alpha = 0.78f) else LuoBiColors.InkMuted,
                     shape = RoundedCornerShape(6.dp),
-                ),
+                )
+                .luobiPressFeedback(onClick = onToggle),
             contentAlignment = Alignment.Center,
         ) {
             if (todo.isDone) {
@@ -1216,239 +1227,70 @@ private fun TodoRow(
                 text = todo.title,
                 strikeProgress = strikeProgress,
                 style = MaterialTheme.typography.bodyLarge,
-                color = LuoBiColors.InkPrimary,
+                color = textColor,
+                strokeColor = LuoBiColors.InkPrimary.copy(alpha = 0.74f),
+                strokeWidth = 1.65.dp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (subjectColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(subjectColor),
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                }
-                Text(
-                    text = subjectName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LuoBiColors.InkMuted,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddTodoDialog(
-    subjects: List<SubjectEntity>,
-    defaultSubjectId: Long?,
-    onDismiss: () -> Unit,
-    onAdd: (title: String, subjectId: Long?) -> Unit,
-) {
-    var title by remember { mutableStateOf("") }
-    var selectedSubjId by remember { mutableStateOf(defaultSubjectId) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = LuoBiColors.CardIvory,
-        title = { Text("添加今日重点", color = LuoBiColors.InkPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    placeholder = { Text("例如：完成高数二重积分 10 道例题") },
-                    maxLines = 3,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
-                )
-                if (subjects.isNotEmpty()) {
-                    Text(
-                        text = "关联科目（可选）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LuoBiColors.InkSecondary,
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(subjects, key = { it.id }) { subject ->
-                            val isSelected = selectedSubjId == subject.id
-                            val colorOpt = subjectColorOptionOf(subject.colorId)
-                            Surface(
-                                modifier = Modifier.luobiPressFeedback {
-                                    selectedSubjId = if (isSelected) null else subject.id
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (isSelected) LuoBiColors.AccentPineSoft else LuoBiColors.SecondaryFill,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) LuoBiColors.AccentPine.copy(alpha = 0.45f) else Color.Transparent,
-                                ),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(colorOpt.color),
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = subject.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSelected) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = title.isNotBlank(),
-                onClick = { onAdd(title.trim(), selectedSubjId) },
-            ) {
-                Text("添加", color = LuoBiColors.AccentPine, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = LuoBiColors.InkSecondary)
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun QuickReviewStampSheet(
-    existing: DailyReviewEntity?,
-    onDismiss: () -> Unit,
-    onSave: (stamp: String, summary: String, nextFirstThing: String) -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val stamps = listOf("笃定", "平稳", "专注", "疲惫", "走神")
-    var selectedStamp by remember { mutableStateOf(existing?.stamp ?: "笃定") }
-    var summary by remember { mutableStateOf(existing?.fieldOne ?: "") }
-    var nextFirstThing by remember { mutableStateOf(existing?.nextFirstThing ?: "") }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = LuoBiColors.PaperBackground,
-        dragHandle = null,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-        ) {
-            Text(
-                text = "今日一笔复盘 · 落印",
-                style = MaterialTheme.typography.titleLarge,
-                color = LuoBiColors.InkPrimary,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "选一枚状态印章，记下明天坐下的第一件事（完整复盘模板将于阶段 3 联动日历）。",
-                style = MaterialTheme.typography.labelMedium,
-                color = LuoBiColors.InkSecondary,
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
+            Spacer(modifier = Modifier.height(3.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                stamps.forEach { stamp ->
-                    val selected = selectedStamp == stamp
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .luobiPressFeedback { selectedStamp = stamp },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) LuoBiColors.StampVermilionSoft else LuoBiColors.CardIvory,
-                        border = BorderStroke(
-                            width = if (selected) 1.4.dp else 1.dp,
-                            color = if (selected) LuoBiColors.StampVermilion else LuoBiColors.DividerStroke,
-                        ),
-                    ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (subjectColor != null) {
                         Box(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stamp,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) LuoBiColors.StampVermilion else LuoBiColors.InkSecondary,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(subjectColor),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                    }
+                    Text(
+                        text = subjectName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LuoBiColors.InkMuted,
+                    )
+                }
+                if (todo.note.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.Description,
+                            contentDescription = "有备注",
+                            tint = LuoBiColors.InkMuted,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = "备注",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = LuoBiColors.InkMuted,
+                        )
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            OutlinedTextField(
-                value = summary,
-                onValueChange = { summary = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("今日小结（选填）") },
-                placeholder = { Text("今天做得最稳的一件事是什么？") },
-                maxLines = 3,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedTextField(
-                value = nextFirstThing,
-                onValueChange = { nextFirstThing = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("明天坐下第一件事（选填）") },
-                placeholder = { Text("写清具体到页码或题号的起手动作") },
-                maxLines = 2,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .luobiPressFeedback { onSave(selectedStamp, summary, nextFirstThing) },
-                shape = RoundedCornerShape(14.dp),
-                color = LuoBiColors.StampVermilion,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+                if (photoCount > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.Image,
+                            contentDescription = "有照片",
+                            tint = LuoBiColors.AccentPineMuted,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = "${photoCount}图",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = LuoBiColors.AccentPineMuted,
+                        )
+                    }
+                }
+                if (todo.isStuckPoint) {
                     Text(
-                        text = "落印保存",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = LuoBiColors.CardIvory,
+                        text = "卡点",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = LuoBiColors.StampVermilion,
                     )
                 }
             }

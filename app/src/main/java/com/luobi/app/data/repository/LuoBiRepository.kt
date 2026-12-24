@@ -1,23 +1,31 @@
 package com.luobi.app.data.repository
 
 import android.content.Context
+import android.net.Uri
 import androidx.datastore.preferences.core.edit
 import androidx.room.withTransaction
 import com.luobi.app.data.local.DailyNoteEntity
 import com.luobi.app.data.local.DailyReviewEntity
+import com.luobi.app.data.local.DemoPhotoGenerator
 import com.luobi.app.data.local.GoalEntity
+import com.luobi.app.data.local.LocalPhotoManager
 import com.luobi.app.data.local.LuoBiDatabase
 import com.luobi.app.data.local.LuoBiPrefKeys
+import com.luobi.app.data.local.PhotoAttachmentEntity
+import com.luobi.app.data.local.StuckPointEntity
 import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.SubjectGroupEntity
 import com.luobi.app.data.local.TodoEntity
+import com.luobi.app.data.local.WeeklyReviewEntity
 import com.luobi.app.data.local.luobiDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
 
 data class AppPreferencesState(
     val selectedSubjectId: Long? = null,
@@ -29,6 +37,16 @@ data class AppPreferencesState(
     val notificationGuideDismissed: Boolean = false,
 )
 
+data class DeletedTodoSnapshot(
+    val todo: TodoEntity,
+    val photos: List<PhotoAttachmentEntity>,
+)
+
+data class DeletedStuckPointSnapshot(
+    val stuckPoint: StuckPointEntity,
+    val photos: List<PhotoAttachmentEntity>,
+)
+
 class LuoBiRepository(
     private val context: Context,
     private val database: LuoBiDatabase,
@@ -36,6 +54,7 @@ class LuoBiRepository(
     private val subjectDao = database.subjectDao()
     private val sessionDao = database.studySessionDao()
     private val todayDao = database.todayDao()
+    private val calendarReviewDao = database.calendarReviewDao()
     private val dataStore = context.luobiDataStore
 
     val preferencesFlow: Flow<AppPreferencesState> = dataStore.data.map { prefs ->
@@ -61,6 +80,13 @@ class LuoBiRepository(
     fun observePrimaryGoal(): Flow<GoalEntity?> = todayDao.observePrimaryGoal()
     fun observeTodosByDate(date: LocalDate): Flow<List<TodoEntity>> =
         todayDao.observeTodosByDate(date.toEpochDay())
+
+    fun observeAllTodos(): Flow<List<TodoEntity>> = calendarReviewDao.observeAllTodos()
+    fun observeAllPhotos(): Flow<List<PhotoAttachmentEntity>> = calendarReviewDao.observeAllPhotos()
+    fun observeAllDailyReviews(): Flow<List<DailyReviewEntity>> = calendarReviewDao.observeAllDailyReviews()
+    fun observeAllNotes(): Flow<List<DailyNoteEntity>> = calendarReviewDao.observeAllNotes()
+    fun observeAllStuckPoints(): Flow<List<StuckPointEntity>> = calendarReviewDao.observeAllStuckPoints()
+    fun observeAllWeeklyReviews(): Flow<List<WeeklyReviewEntity>> = calendarReviewDao.observeAllWeeklyReviews()
 
     fun observeReviewByDate(date: LocalDate): Flow<DailyReviewEntity?> =
         todayDao.observeReviewByDate(date.toEpochDay())
@@ -157,7 +183,7 @@ class LuoBiRepository(
     ): Long {
         val existing = subjectDao.getSubjectsByGroupOnce(groupId)
         val maxOrder = existing.maxOfOrNull { it.sortOrder } ?: -1
-        val id = subjectDao.insertSubject(
+        return subjectDao.insertSubject(
             SubjectEntity(
                 groupId = groupId,
                 name = name.trim(),
@@ -168,7 +194,6 @@ class LuoBiRepository(
                 sortOrder = maxOrder + 1,
             ),
         )
-        return id
     }
 
     suspend fun updateSubject(subject: SubjectEntity) {
@@ -248,7 +273,6 @@ class LuoBiRepository(
         val today = LocalDate.now()
 
         if (crossesMidnight && !nextDate.isAfter(today)) {
-            // 跨零点且次日不超过今天：按 00:00 边界拆分为两笔记录，日/周/热力图归日更准确
             val firstSec = ((midnightMs - startMs) / 1000L).coerceAtLeast(1L)
             val secondSec = ((endMs - midnightMs) / 1000L).coerceAtLeast(1L)
             database.withTransaction {
@@ -276,7 +300,6 @@ class LuoBiRepository(
                 )
             }
         } else {
-            // 未跨零点，或次日为未来日期（不写入未来日期以免污染热力图）：整笔归入起始日期
             sessionDao.insertSession(
                 StudySessionEntity(
                     subjectId = subjectId,
@@ -299,7 +322,7 @@ class LuoBiRepository(
         sessionDao.deleteSessionById(sessionId)
     }
 
-    // --- Today (Goal, Todos, Quick Review, Spark Notes) ---
+    // --- Goal ---
 
     suspend fun savePrimaryGoal(title: String, targetDate: LocalDate, motto: String) {
         database.withTransaction {
@@ -317,15 +340,180 @@ class LuoBiRepository(
         setGoalMotto(motto)
     }
 
-    suspend fun addTodo(title: String, date: LocalDate, subjectId: Long? = null): Long {
-        return todayDao.insertTodo(
-            TodoEntity(
-                title = title.trim(),
-                dateEpochDay = date.toEpochDay(),
-                subjectId = subjectId,
-                isDone = false,
-            ),
-        )
+    // --- Todos & Photos (Stage 3 Full Offline System) ---
+
+    suspend fun importLocalPhotos(uris: List<Uri>): List<String> {
+        return uris.mapNotNull { uri -> LocalPhotoManager.importAndCompressUri(context, uri) }
+    }
+
+    suspend fun addTodo(
+        title: String,
+        date: LocalDate,
+        subjectId: Long? = null,
+        note: String = "",
+        isFirstThing: Boolean = false,
+        isStuckPoint: Boolean = false,
+        photoRelativePaths: List<String> = emptyList(),
+    ): Long {
+        val now = System.currentTimeMillis()
+        val epochDay = date.toEpochDay()
+        return database.withTransaction {
+            if (isFirstThing) {
+                calendarReviewDao.clearFirstThingForDate(epochDay)
+            }
+            val todoId = todayDao.insertTodo(
+                TodoEntity(
+                    title = title.trim(),
+                    dateEpochDay = epochDay,
+                    subjectId = subjectId,
+                    isDone = false,
+                    note = note.trim(),
+                    isFirstThing = isFirstThing,
+                    isStuckPoint = isStuckPoint,
+                    createdAtMillis = now,
+                ),
+            )
+            if (photoRelativePaths.isNotEmpty()) {
+                calendarReviewDao.insertPhotos(
+                    photoRelativePaths.mapIndexed { idx, path ->
+                        PhotoAttachmentEntity(
+                            todoId = todoId,
+                            relativePath = path,
+                            sortOrder = idx,
+                            createdAtMillis = now,
+                        )
+                    },
+                )
+            }
+            if (isStuckPoint) {
+                calendarReviewDao.insertStuckPoint(
+                    StuckPointEntity(
+                        sourceDateEpochDay = epochDay,
+                        subjectId = subjectId,
+                        content = title.trim(),
+                        isResolved = false,
+                        createdAtMillis = now,
+                        sourceTodoId = todoId,
+                        detailNote = note.trim(),
+                    ),
+                )
+            }
+            todoId
+        }
+    }
+
+    suspend fun saveTodoDetail(
+        existing: TodoEntity?,
+        title: String,
+        date: LocalDate,
+        subjectId: Long?,
+        isDone: Boolean,
+        note: String,
+        isFirstThing: Boolean,
+        isStuckPoint: Boolean,
+        keptPhotoPaths: List<String>,
+        removedPhotoPaths: List<String>,
+    ): Long {
+        val cleanTitle = title.trim()
+        val cleanNote = note.trim()
+        val now = System.currentTimeMillis()
+        val epochDay = date.toEpochDay()
+
+        val savedTodoId = database.withTransaction {
+            val todoId = if (existing == null) {
+                if (isFirstThing) {
+                    calendarReviewDao.clearFirstThingForDate(epochDay)
+                }
+                todayDao.insertTodo(
+                    TodoEntity(
+                        title = cleanTitle,
+                        dateEpochDay = epochDay,
+                        subjectId = subjectId,
+                        isDone = isDone,
+                        completedAtMillis = if (isDone) now else null,
+                        note = cleanNote,
+                        isFirstThing = isFirstThing,
+                        isStuckPoint = isStuckPoint,
+                        createdAtMillis = now,
+                    ),
+                )
+            } else {
+                if (isFirstThing) {
+                    calendarReviewDao.clearFirstThingForDate(epochDay, excludeTodoId = existing.id)
+                }
+                val completedAt = when {
+                    isDone && existing.completedAtMillis != null -> existing.completedAtMillis
+                    isDone -> now
+                    else -> null
+                }
+                calendarReviewDao.updateTodo(
+                    existing.copy(
+                        title = cleanTitle,
+                        dateEpochDay = epochDay,
+                        subjectId = subjectId,
+                        isDone = isDone,
+                        completedAtMillis = completedAt,
+                        note = cleanNote,
+                        isFirstThing = isFirstThing,
+                        isStuckPoint = isStuckPoint,
+                        createdAtMillis = if (existing.createdAtMillis > 0L) existing.createdAtMillis else now,
+                    ),
+                )
+                existing.id
+            }
+
+            // 同步照片列表
+            calendarReviewDao.deletePhotosForTodo(todoId)
+            if (keptPhotoPaths.isNotEmpty()) {
+                calendarReviewDao.insertPhotos(
+                    keptPhotoPaths.mapIndexed { idx, relPath ->
+                        PhotoAttachmentEntity(
+                            todoId = todoId,
+                            relativePath = relPath,
+                            sortOrder = idx,
+                            createdAtMillis = now,
+                        )
+                    },
+                )
+            }
+
+            // 同步待解卡点池
+            val linkedStuck = calendarReviewDao.getStuckPointBySourceTodoId(todoId)
+            if (isStuckPoint) {
+                if (linkedStuck == null) {
+                    calendarReviewDao.insertStuckPoint(
+                        StuckPointEntity(
+                            sourceDateEpochDay = epochDay,
+                            subjectId = subjectId,
+                            content = cleanTitle,
+                            isResolved = false,
+                            createdAtMillis = now,
+                            sourceTodoId = todoId,
+                            detailNote = cleanNote,
+                        ),
+                    )
+                } else {
+                    calendarReviewDao.updateStuckPoint(
+                        linkedStuck.copy(
+                            subjectId = subjectId,
+                            content = cleanTitle,
+                            detailNote = if (cleanNote.isNotBlank()) cleanNote else linkedStuck.detailNote,
+                        ),
+                    )
+                }
+            } else if (linkedStuck != null && !linkedStuck.isResolved && linkedStuck.causeAndSolution.isBlank()) {
+                // 取消标记且未填写解法心得时移除自动同步项；已解决或有心得的卡点保留历史记录
+                calendarReviewDao.deleteStuckPointById(linkedStuck.id)
+            }
+
+            todoId
+        }
+
+        // 事务提交后清理已删除且不再被任何记录引用的孤立照片文件
+        if (removedPhotoPaths.isNotEmpty()) {
+            finalizeDeletedPhotoFiles(removedPhotoPaths)
+        }
+        return savedTodoId
     }
 
     suspend fun toggleTodoDone(todo: TodoEntity) {
@@ -337,24 +525,117 @@ class LuoBiRepository(
         )
     }
 
-    suspend fun saveQuickDailyReview(
+    suspend fun deferTodoToDate(todo: TodoEntity, targetDate: LocalDate) {
+        val targetEpoch = targetDate.toEpochDay()
+        if (todo.dateEpochDay == targetEpoch) return
+        database.withTransaction {
+            val targetExistingFirst = calendarReviewDao.getFirstThingTodoForDate(targetEpoch)
+            val keepFirstThing = todo.isFirstThing && targetExistingFirst == null
+            calendarReviewDao.updateTodo(
+                todo.copy(
+                    dateEpochDay = targetEpoch,
+                    isFirstThing = keepFirstThing,
+                ),
+            )
+        }
+    }
+
+    /**
+     * 删除待办并返回用于「撤销」Snackbar 的快照；此时先不删物理图片，待撤销窗口结束后再调 finalizeDeletedPhotoFiles。
+     */
+    suspend fun deleteTodoWithSnapshot(todoId: Long): DeletedTodoSnapshot? {
+        return database.withTransaction {
+            val todo = calendarReviewDao.getTodoById(todoId) ?: return@withTransaction null
+            val photos = calendarReviewDao.getPhotosForTodo(todoId)
+            calendarReviewDao.deletePhotosForTodo(todoId)
+            todayDao.deleteTodoById(todoId)
+            DeletedTodoSnapshot(todo = todo, photos = photos)
+        }
+    }
+
+    suspend fun restoreDeletedTodo(snapshot: DeletedTodoSnapshot) {
+        database.withTransaction {
+            val restoredId = todayDao.insertTodo(snapshot.todo)
+            if (snapshot.photos.isNotEmpty()) {
+                calendarReviewDao.insertPhotos(
+                    snapshot.photos.map { it.copy(id = 0, todoId = restoredId) },
+                )
+            }
+        }
+    }
+
+    suspend fun deleteSinglePhotoById(photo: PhotoAttachmentEntity) {
+        calendarReviewDao.deletePhotoById(photo.id)
+        finalizeDeletedPhotoFiles(listOf(photo.relativePath))
+    }
+
+    suspend fun finalizeDeletedPhotoFiles(relativePaths: List<String>) {
+        relativePaths.distinct().forEach { path ->
+            if (calendarReviewDao.countReferencesForPath(path) == 0) {
+                LocalPhotoManager.deleteFileQuietly(context, path)
+            }
+        }
+    }
+
+    suspend fun cleanupOrphanPhotos(protectedPaths: Set<String> = emptySet()) {
+        val referenced = calendarReviewDao.getAllReferencedPaths().toSet()
+        LocalPhotoManager.pruneOrphanFiles(context, referenced, protectedPaths)
+    }
+
+    // --- Daily Reviews & Next-Day First Thing Sync ---
+
+    suspend fun getFirstThingTodoForDate(date: LocalDate): TodoEntity? {
+        return calendarReviewDao.getFirstThingTodoForDate(date.toEpochDay())
+    }
+
+    suspend fun saveDailyReview(
         date: LocalDate,
         stamp: String,
-        summary: String,
+        harvest: String,
+        weakness: String,
         nextFirstThing: String,
+        syncToNextDayFirstThing: Boolean,
     ) {
-        todayDao.upsertReview(
-            DailyReviewEntity(
-                dateEpochDay = date.toEpochDay(),
-                stamp = stamp,
-                templateType = "general",
-                fieldOne = summary.trim(),
-                fieldTwo = "",
-                nextFirstThing = nextFirstThing.trim(),
-                updatedAtMillis = System.currentTimeMillis(),
-            ),
-        )
+        val cleanFirstThing = nextFirstThing.trim()
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            todayDao.upsertReview(
+                DailyReviewEntity(
+                    dateEpochDay = date.toEpochDay(),
+                    stamp = stamp,
+                    templateType = "general",
+                    fieldOne = harvest.trim(),
+                    fieldTwo = weakness.trim(),
+                    nextFirstThing = cleanFirstThing,
+                    updatedAtMillis = now,
+                ),
+            )
+            if (syncToNextDayFirstThing && cleanFirstThing.isNotBlank()) {
+                val nextEpoch = date.plusDays(1).toEpochDay()
+                val existingNextFirst = calendarReviewDao.getFirstThingTodoForDate(nextEpoch)
+                if (existingNextFirst != null) {
+                    calendarReviewDao.updateTodo(
+                        existingNextFirst.copy(
+                            title = cleanFirstThing,
+                            isDone = false,
+                            completedAtMillis = null,
+                        ),
+                    )
+                } else {
+                    todayDao.insertTodo(
+                        TodoEntity(
+                            title = cleanFirstThing,
+                            dateEpochDay = nextEpoch,
+                            isFirstThing = true,
+                            createdAtMillis = now,
+                        ),
+                    )
+                }
+            }
+        }
     }
+
+    // --- Spark Notes & Conversions ---
 
     suspend fun addSparkNote(content: String, date: LocalDate = LocalDate.now()): Long {
         return todayDao.insertNote(
@@ -374,14 +655,192 @@ class LuoBiRepository(
         return todayDao.insertNote(note.copy(id = 0))
     }
 
+    suspend fun convertSparkNoteToTodo(
+        note: DailyNoteEntity,
+        targetDate: LocalDate = LocalDate.ofEpochDay(note.dateEpochDay),
+        subjectId: Long? = null,
+    ): Long {
+        return addTodo(
+            title = note.content.trim(),
+            date = targetDate,
+            subjectId = subjectId,
+        )
+    }
+
+    suspend fun convertSparkNoteToStuckPoint(
+        note: DailyNoteEntity,
+        subjectId: Long? = null,
+    ): Long {
+        return calendarReviewDao.insertStuckPoint(
+            StuckPointEntity(
+                sourceDateEpochDay = note.dateEpochDay,
+                subjectId = subjectId,
+                content = note.content.trim(),
+                isResolved = false,
+                createdAtMillis = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    // --- Stuck Points (Blockers Pool) ---
+
+    suspend fun saveStuckPointDetail(
+        existing: StuckPointEntity?,
+        content: String,
+        subjectId: Long?,
+        detailNote: String,
+        causeAndSolution: String,
+        isResolved: Boolean,
+        keptPhotoPaths: List<String>,
+        removedPhotoPaths: List<String>,
+        sourceDate: LocalDate = LocalDate.now(),
+    ): Long {
+        val cleanContent = content.trim()
+        val cleanNote = detailNote.trim()
+        val cleanSolution = causeAndSolution.trim()
+        val now = System.currentTimeMillis()
+        val todayEpoch = LocalDate.now().toEpochDay()
+
+        val savedId = database.withTransaction {
+            val id = if (existing == null) {
+                calendarReviewDao.insertStuckPoint(
+                    StuckPointEntity(
+                        sourceDateEpochDay = sourceDate.toEpochDay(),
+                        subjectId = subjectId,
+                        content = cleanContent,
+                        isResolved = isResolved,
+                        resolvedDateEpochDay = if (isResolved) todayEpoch else null,
+                        createdAtMillis = now,
+                        detailNote = cleanNote,
+                        causeAndSolution = cleanSolution,
+                    ),
+                )
+            } else {
+                calendarReviewDao.updateStuckPoint(
+                    existing.copy(
+                        subjectId = subjectId,
+                        content = cleanContent,
+                        detailNote = cleanNote,
+                        causeAndSolution = cleanSolution,
+                        isResolved = isResolved,
+                        resolvedDateEpochDay = when {
+                            isResolved && existing.resolvedDateEpochDay != null -> existing.resolvedDateEpochDay
+                            isResolved -> todayEpoch
+                            else -> null
+                        },
+                    ),
+                )
+                existing.id
+            }
+
+            // 仅重写挂载在该 stuckPointId 下的专属照片（来自关联 todoId 的照片如被移除则从 todo 下移除）
+            val existingLinkedTodoId = existing?.sourceTodoId
+            val linkedTodoPhotos = if (existingLinkedTodoId != null) {
+                calendarReviewDao.getPhotosForTodo(existingLinkedTodoId)
+            } else {
+                emptyList()
+            }
+            val linkedTodoPathSet = linkedTodoPhotos.map { it.relativePath }.toSet()
+
+            // 如果用户在卡点详情删掉了某张原本挂在关联 todo 上的照片，也同步摘掉
+            if (existingLinkedTodoId != null && removedPhotoPaths.isNotEmpty()) {
+                val removedSet = removedPhotoPaths.toSet()
+                linkedTodoPhotos.filter { it.relativePath in removedSet }.forEach {
+                    calendarReviewDao.deletePhotoById(it.id)
+                }
+            }
+
+            val ownPhotos = keptPhotoPaths.filter { it !in linkedTodoPathSet }
+            calendarReviewDao.deletePhotosForStuckPoint(id)
+            if (ownPhotos.isNotEmpty()) {
+                calendarReviewDao.insertPhotos(
+                    ownPhotos.mapIndexed { idx, path ->
+                        PhotoAttachmentEntity(
+                            stuckPointId = id,
+                            relativePath = path,
+                            sortOrder = idx,
+                            createdAtMillis = now,
+                        )
+                    },
+                )
+            }
+            id
+        }
+
+        if (removedPhotoPaths.isNotEmpty()) {
+            finalizeDeletedPhotoFiles(removedPhotoPaths)
+        }
+        return savedId
+    }
+
+    suspend fun setStuckPointResolved(id: Long, resolved: Boolean) {
+        calendarReviewDao.setStuckPointResolved(
+            id = id,
+            resolved = resolved,
+            resolvedDateEpochDay = if (resolved) LocalDate.now().toEpochDay() else null,
+        )
+    }
+
+    suspend fun deleteStuckPointWithSnapshot(id: Long): DeletedStuckPointSnapshot? {
+        return database.withTransaction {
+            val item = calendarReviewDao.getStuckPointById(id) ?: return@withTransaction null
+            val photos = calendarReviewDao.getPhotosForStuckPoint(id)
+            calendarReviewDao.deletePhotosForStuckPoint(id)
+            calendarReviewDao.deleteStuckPointById(id)
+            if (item.sourceTodoId != null) {
+                calendarReviewDao.setTodoStuckFlag(item.sourceTodoId, false)
+            }
+            DeletedStuckPointSnapshot(stuckPoint = item, photos = photos)
+        }
+    }
+
+    suspend fun restoreDeletedStuckPoint(snapshot: DeletedStuckPointSnapshot) {
+        database.withTransaction {
+            val restoredId = calendarReviewDao.insertStuckPoint(snapshot.stuckPoint)
+            if (snapshot.photos.isNotEmpty()) {
+                calendarReviewDao.insertPhotos(
+                    snapshot.photos.map { it.copy(id = 0, stuckPointId = restoredId) },
+                )
+            }
+            if (snapshot.stuckPoint.sourceTodoId != null) {
+                calendarReviewDao.setTodoStuckFlag(snapshot.stuckPoint.sourceTodoId, true)
+            }
+        }
+    }
+
+    // --- Weekly Reviews ---
+
+    suspend fun saveWeeklyReview(
+        weekStart: LocalDate,
+        highlights: String,
+        blockersReflection: String,
+        nextWeekAdjustment: String,
+    ) {
+        calendarReviewDao.upsertWeeklyReview(
+            WeeklyReviewEntity(
+                weekStartEpochDay = weekStart.toEpochDay(),
+                highlights = highlights.trim(),
+                blockersReflection = blockersReflection.trim(),
+                nextWeekAdjustment = nextWeekAdjustment.trim(),
+                updatedAtMillis = System.currentTimeMillis(),
+            ),
+        )
+    }
+
     // --- Demo Data Management ---
 
     suspend fun loadDemoData() {
         val today = LocalDate.now()
         val zone = ZoneId.systemDefault()
+        val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 
         fun millisAt(date: LocalDate, hour: Int, minute: Int): Long =
             date.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+        // 清理旧照片并离线生成 2 张暖纸手绘风演示图
+        LocalPhotoManager.clearAllPhotoFiles(context)
+        val mathDiagramPath = DemoPhotoGenerator.generateMathPolarDiagram(context)
+        val dsDiagramPath = DemoPhotoGenerator.generateBinaryTreeDiagram(context)
 
         var firstSubjectId = 0L
 
@@ -393,6 +852,10 @@ class LuoBiRepository(
             todayDao.deleteAllTodos()
             todayDao.deleteAllReviews()
             todayDao.deleteAllNotes()
+            calendarReviewDao.deleteAllPhotos()
+            calendarReviewDao.deleteAllDailyPhotos()
+            calendarReviewDao.deleteAllStuckPoints()
+            calendarReviewDao.deleteAllWeeklyReviews()
 
             // Primary Goal
             todayDao.insertGoal(
@@ -404,7 +867,7 @@ class LuoBiRepository(
                 ),
             )
 
-            // Active Stage Group + 5 Subjects (tests smooth horizontal scrolling with long names too)
+            // Active Stage Group + 5 Subjects
             val activeGroupId = subjectDao.insertGroup(
                 SubjectGroupEntity(name = "2026 冲刺强化阶段", isArchived = false, sortOrder = 0),
             )
@@ -460,7 +923,7 @@ class LuoBiRepository(
                 ),
             )
 
-            // Archived Stage Group + Historical Subjects (keeps historical analytics intact!)
+            // Archived Stage Group
             val archivedGroupId = subjectDao.insertGroup(
                 SubjectGroupEntity(name = "春季基础打底（已结课）", isArchived = true, sortOrder = 1),
             )
@@ -485,9 +948,8 @@ class LuoBiRepository(
                 ),
             )
 
-            // Build realistic sessions across 65 days (including 12-day consecutive streak ending today)
+            // Study sessions (65+ days, exact 12-day continuous streak ending today)
             val sessions = mutableListOf<StudySessionEntity>()
-
             fun addSession(
                 subjectId: Long,
                 daysAgo: Long,
@@ -511,12 +973,11 @@ class LuoBiRepository(
                 )
             }
 
-            // Today: total 145 min (2h 25m) across 3 sessions
+            // Today: 145 min (2h 25m)
             addSession(mathId, 0, 8, 30, 65, "二重积分极坐标换元 12 道例题")
             addSession(englishId, 0, 10, 15, 45, "2022 英语阅读 Text 2 精读与生词")
             addSession(dsId, 0, 14, 0, 35, "二叉树非递归遍历手写复习", manual = true)
 
-            // Days 1..11 ago (completes 12-day continuous streak)
             val recentPattern = listOf(
                 Triple(mathId, 75, "中值定理综合题"),
                 Triple(englishId, 50, "真题长难句拆解"),
@@ -536,10 +997,9 @@ class LuoBiRepository(
                 }
             }
 
-            // Days 13..34 ago (skip day 12 to keep exact 12-day streak; rich 30-day trend & heatmap)
             val activeIds = listOf(mathId, englishId, dsId, politicsId, coaId)
             for (d in 13L..34L) {
-                if (d == 18L || d == 25L || d == 31L) continue // realistic rest days
+                if (d == 18L || d == 25L || d == 31L) continue
                 val s1 = activeIds[(d.toInt() * 2) % activeIds.size]
                 val s2 = activeIds[(d.toInt() * 2 + 1) % activeIds.size]
                 val dur1 = 45 + ((d.toInt() * 17) % 55)
@@ -550,7 +1010,6 @@ class LuoBiRepository(
                 }
             }
 
-            // Days 36..72 ago: archived Spring foundation stage sessions
             for (d in 36L..72L) {
                 if (d % 4L == 0L || d % 7L == 0L) continue
                 val subj = if (d % 2L == 0L) vocabId else linearId
@@ -561,46 +1020,248 @@ class LuoBiRepository(
                     addSession(other, d, 16, 0, 35 + ((d.toInt() * 7) % 30), "基础巩固")
                 }
             }
-
             sessionDao.insertSessions(sessions)
 
-            // Today's Todos (including a 2-line todo to verify multi-line ink strikethrough!)
-            todayDao.insertTodos(
+            // Multi-day Todos with notes, photos, first-thing & stuck-point flags
+            val todayFirstThingId = todayDao.insertTodo(
+                TodoEntity(
+                    title = "先把高数讲义 P42 那道曲面积分重做一遍，再核对昨天的错题本思路",
+                    dateEpochDay = today.toEpochDay(),
+                    subjectId = mathId,
+                    isDone = false,
+                    isFirstThing = true,
+                    note = "昨晚卡在极坐标区域边界判定，今天先重画草图，再对照雅可比行列式 r 核对步骤。",
+                    sortOrder = 0,
+                    createdAtMillis = millisAt(today.minusDays(1), 22, 15),
+                ),
+            )
+            val mathTodoId = todayDao.insertTodo(
+                TodoEntity(
+                    title = "完成高数二重积分 12 道例题并整理极坐标易错步骤",
+                    dateEpochDay = today.toEpochDay(),
+                    subjectId = mathId,
+                    isDone = false,
+                    isStuckPoint = true,
+                    note = "重点复盘偏心圆 r = 2cosθ 的角度上下限，已附手绘错题草图与栈帧笔记方便对照。",
+                    sortOrder = 1,
+                    createdAtMillis = millisAt(today, 8, 20),
+                ),
+            )
+            val englishTodoId = todayDao.insertTodo(
+                TodoEntity(
+                    title = "精读 2022 英语阅读 Text 2 并整理生词",
+                    dateEpochDay = today.toEpochDay(),
+                    subjectId = englishId,
+                    isDone = true,
+                    completedAtMillis = millisAt(today, 11, 5),
+                    note = "拆解第 3 段长难句倒装结构，生词已记入当日闪念。",
+                    sortOrder = 2,
+                    createdAtMillis = millisAt(today, 8, 22),
+                ),
+            )
+            val dsTodoId = todayDao.insertTodo(
+                TodoEntity(
+                    title = "复习数据结构二叉树非递归遍历模板",
+                    dateEpochDay = today.toEpochDay(),
+                    subjectId = dsId,
+                    isDone = false,
+                    isStuckPoint = true,
+                    note = "后序非递归遍历容易漏掉 prev 指针回溯判断，手写一遍栈帧变化过程。",
+                    sortOrder = 3,
+                    createdAtMillis = millisAt(today, 13, 50),
+                ),
+            )
+
+            // Yesterday & earlier todos (for calendar markers & weekly completion stats)
+            todayDao.insertTodo(
+                TodoEntity(
+                    title = "整理马原辩证法 20 道高频单选错题",
+                    dateEpochDay = today.minusDays(1).toEpochDay(),
+                    subjectId = politicsId,
+                    isDone = true,
+                    completedAtMillis = millisAt(today.minusDays(1), 17, 40),
+                    note = "区分矛盾的同一性与斗争性表述陷阱。",
+                    createdAtMillis = millisAt(today.minusDays(1), 9, 0),
+                ),
+            )
+            todayDao.insertTodo(
+                TodoEntity(
+                    title = "刷完 Cache 组相联映射计算题 6 道",
+                    dateEpochDay = today.minusDays(1).toEpochDay(),
+                    subjectId = coaId,
+                    isDone = false,
+                    note = "昨天时间不够剩最后 2 道主存地址划分题，可一键顺延至今天。",
+                    createdAtMillis = millisAt(today.minusDays(1), 14, 0),
+                ),
+            )
+            todayDao.insertTodo(
+                TodoEntity(
+                    title = "英语真题 2021 Text 4 精翻与长难句笔记",
+                    dateEpochDay = today.minusDays(2).toEpochDay(),
+                    subjectId = englishId,
+                    isDone = true,
+                    completedAtMillis = millisAt(today.minusDays(2), 16, 20),
+                    createdAtMillis = millisAt(today.minusDays(2), 9, 30),
+                ),
+            )
+            todayDao.insertTodo(
+                TodoEntity(
+                    title = "默写图的最短路径 Dijkstra 与 Floyd 模板",
+                    dateEpochDay = today.minusDays(3).toEpochDay(),
+                    subjectId = dsId,
+                    isDone = true,
+                    completedAtMillis = millisAt(today.minusDays(3), 20, 10),
+                    createdAtMillis = millisAt(today.minusDays(3), 10, 0),
+                ),
+            )
+            todayDao.insertTodo(
+                TodoEntity(
+                    title = "完成高数中值定理专项小测（45 分钟限时）",
+                    dateEpochDay = today.plusDays(1).toEpochDay(),
+                    subjectId = mathId,
+                    isDone = false,
+                    note = "优先练罗尔定理构造辅助函数的 3 类常见题型。",
+                    createdAtMillis = millisAt(today, 15, 0),
+                ),
+            )
+
+            // Attach the 2 offline hand-drawn demo diagrams
+            calendarReviewDao.insertPhotos(
                 listOf(
-                    TodoEntity(
-                        title = "完成高数二重积分 12 道例题并整理极坐标易错步骤",
-                        dateEpochDay = today.toEpochDay(),
-                        subjectId = mathId,
+                    PhotoAttachmentEntity(
+                        todoId = mathTodoId,
+                        relativePath = mathDiagramPath,
                         sortOrder = 0,
+                        createdAtMillis = millisAt(today, 9, 40),
                     ),
-                    TodoEntity(
-                        title = "精读 2022 英语阅读 Text 2 并整理生词",
-                        dateEpochDay = today.toEpochDay(),
-                        subjectId = englishId,
+                    PhotoAttachmentEntity(
+                        todoId = mathTodoId,
+                        relativePath = dsDiagramPath,
                         sortOrder = 1,
+                        createdAtMillis = millisAt(today, 9, 42),
                     ),
-                    TodoEntity(
-                        title = "复习数据结构二叉树遍历模板",
-                        dateEpochDay = today.toEpochDay(),
-                        subjectId = dsId,
-                        sortOrder = 2,
+                    PhotoAttachmentEntity(
+                        todoId = dsTodoId,
+                        relativePath = dsDiagramPath,
+                        sortOrder = 0,
+                        createdAtMillis = millisAt(today, 14, 30),
                     ),
                 ),
             )
 
-            // Yesterday's review so "坐下第一件事" appears naturally (2-line text!)
+            // Daily Reviews across recent days (leaving today unstamped initially so user can stamp live,
+            // while yesterday/2d/3d/5d ago show rich vermilion stamp markers on the calendar)
             todayDao.upsertReview(
                 DailyReviewEntity(
                     dateEpochDay = today.minusDays(1).toEpochDay(),
                     stamp = "笃定",
                     templateType = "general",
-                    fieldOne = "上午数学进入状态很快，下午英语略困但坚持写完。",
+                    fieldOne = "上午数学进入状态很快，中值定理综合题独立做出 4 道；下午马原刷题正确率回升到 85%。",
+                    fieldTwo = "晚间计组 Cache 题读题略急，主存块内偏移位数算错 1 次。",
                     nextFirstThing = "先把高数讲义 P42 那道曲面积分重做一遍，再核对昨天的错题本思路",
                     updatedAtMillis = millisAt(today.minusDays(1), 22, 15),
                 ),
             )
+            todayDao.upsertReview(
+                DailyReviewEntity(
+                    dateEpochDay = today.minusDays(2).toEpochDay(),
+                    stamp = "平稳",
+                    templateType = "general",
+                    fieldOne = "英语真题精读节奏很稳，拆通了 3 个嵌套定语从句。",
+                    fieldTwo = "午休超时 20 分钟，下午开局稍慢。",
+                    nextFirstThing = "早上先刷 20 道马原单选找手感",
+                    updatedAtMillis = millisAt(today.minusDays(2), 22, 5),
+                ),
+            )
+            todayDao.upsertReview(
+                DailyReviewEntity(
+                    dateEpochDay = today.minusDays(3).toEpochDay(),
+                    stamp = "走神",
+                    templateType = "general",
+                    fieldOne = "默写完图的最短路径代码，边界条件写全了。",
+                    fieldTwo = "晚上看了一眼手机导致走神 15 分钟，明天手机放书包里。",
+                    nextFirstThing = "限时 35 分钟做完英语 2021 Text 4",
+                    updatedAtMillis = millisAt(today.minusDays(3), 22, 30),
+                ),
+            )
+            todayDao.upsertReview(
+                DailyReviewEntity(
+                    dateEpochDay = today.minusDays(5).toEpochDay(),
+                    stamp = "笃定",
+                    templateType = "general",
+                    fieldOne = "全天按计划推进 3 门主课，收尾轻松。",
+                    fieldTwo = "高数草稿纸太乱，演算时翻找费时间。",
+                    nextFirstThing = "把本周错题按题型归类贴好标签",
+                    updatedAtMillis = millisAt(today.minusDays(5), 21, 50),
+                ),
+            )
 
-            // Spark notes for today
+            // Stuck Points Pool (3 unresolved + 1 resolved with solution notes)
+            calendarReviewDao.insertStuckPoints(
+                listOf(
+                    StuckPointEntity(
+                        sourceDateEpochDay = today.toEpochDay(),
+                        subjectId = mathId,
+                        content = "二重积分极坐标换元：偏心圆区域上限与雅可比行列式易漏",
+                        isResolved = false,
+                        createdAtMillis = millisAt(today, 9, 45),
+                        sourceTodoId = mathTodoId,
+                        detailNote = "遇到圆心不在原点的区域（如 x²+y²≤2x）容易直接把上限写成常数 2，或忘记乘 r。",
+                        causeAndSolution = "先画草图从原点引射线解出 r(θ)=2cosθ；列式先写雅可比 r dr dθ，再填被积函数。",
+                    ),
+                    StuckPointEntity(
+                        sourceDateEpochDay = today.toEpochDay(),
+                        subjectId = dsId,
+                        content = "二叉树后序非递归遍历：如何判断右子树已访问过",
+                        isResolved = false,
+                        createdAtMillis = millisAt(today, 14, 35),
+                        sourceTodoId = dsTodoId,
+                        detailNote = "手写时经常反复压入右孩子导致死循环。",
+                        causeAndSolution = "维护 prev 记录最近一次出栈访问的节点，当 cur.right == null || cur.right == prev 时即可出栈。",
+                    ),
+                    StuckPointEntity(
+                        sourceDateEpochDay = today.minusDays(1).toEpochDay(),
+                        subjectId = coaId,
+                        content = "组相联 Cache 地址划分：Tag / 组号 / 块内偏移位数易混",
+                        isResolved = false,
+                        createdAtMillis = millisAt(today.minusDays(1), 20, 20),
+                        detailNote = "按字节编址与按字编址切换时，块内偏移位数经常多算或少算 2 位。",
+                        causeAndSolution = "",
+                    ),
+                    StuckPointEntity(
+                        sourceDateEpochDay = today.minusDays(4).toEpochDay(),
+                        subjectId = englishId,
+                        content = "阅读理解态度题中 ambivalent 与 indifferent 辨析",
+                        isResolved = true,
+                        resolvedDateEpochDay = today.minusDays(2).toEpochDay(),
+                        createdAtMillis = millisAt(today.minusDays(4), 16, 10),
+                        detailNote = "真题里常把两者当干扰项互换。",
+                        causeAndSolution = "ambivalent = 矛盾纠结（正反兼有）；indifferent = 漠不关心（真题常为陪跑错项）。已做完 5 道真题复验掌握。",
+                    ),
+                ),
+            )
+
+            // Weekly Reviews (this week & last week)
+            calendarReviewDao.upsertWeeklyReview(
+                WeeklyReviewEntity(
+                    weekStartEpochDay = thisMonday.toEpochDay(),
+                    highlights = "本周高数二重积分与数据结构树/图专题推进稳健，连续专注节奏保持良好，英语阅读精读方法已经顺手。",
+                    blockersReflection = "偏心圆极坐标换元和后序非递归栈帧还不够熟练；周三晚间被消息打断一次，晚自习开手机飞行模式最省心。",
+                    nextWeekAdjustment = "1. 每天早上前 60 分钟固定主攻高数错题复盘；\n2. 计组 Cache 映射专题集中刷完 10 道真题并清掉卡点；\n3. 保持每晚 22:00 一分钟落印复盘。",
+                    updatedAtMillis = millisAt(today, 17, 20),
+                ),
+            )
+            calendarReviewDao.upsertWeeklyReview(
+                WeeklyReviewEntity(
+                    weekStartEpochDay = thisMonday.minusWeeks(1).toEpochDay(),
+                    highlights = "完成高数多元微分收尾与英语 2021 真题 4 篇精读，全周累计专注突破 16 小时。",
+                    blockersReflection = "草稿纸演算偏乱，回查错因耗时长。",
+                    nextWeekAdjustment = "启用分区草稿纸习惯，每道题标清题号再演算。",
+                    updatedAtMillis = millisAt(thisMonday.minusDays(1), 21, 45),
+                ),
+            )
+
+            // Spark notes for today & yesterday
             todayDao.insertNote(
                 DailyNoteEntity(
                     dateEpochDay = today.toEpochDay(),
@@ -615,6 +1276,16 @@ class LuoBiRepository(
                     createdAtMillis = millisAt(today, 10, 48),
                 ),
             )
+            todayDao.insertNote(
+                DailyNoteEntity(
+                    dateEpochDay = today.minusDays(1).toEpochDay(),
+                    content = "写计组题前先在草稿纸顶部标明「按字节编址还是按字编址」，防低级失误。",
+                    createdAtMillis = millisAt(today.minusDays(1), 19, 55),
+                ),
+            )
+            // Keep unused IDs cleanly referenced
+            @Suppress("UNUSED_VARIABLE")
+            val _refs = listOf(todayFirstThingId, englishTodoId)
         }
 
         dataStore.edit { prefs ->
@@ -635,7 +1306,12 @@ class LuoBiRepository(
             todayDao.deleteAllTodos()
             todayDao.deleteAllReviews()
             todayDao.deleteAllNotes()
+            calendarReviewDao.deleteAllPhotos()
+            calendarReviewDao.deleteAllDailyPhotos()
+            calendarReviewDao.deleteAllStuckPoints()
+            calendarReviewDao.deleteAllWeeklyReviews()
         }
+        LocalPhotoManager.clearAllPhotoFiles(context)
         dataStore.edit { prefs ->
             prefs.remove(LuoBiPrefKeys.SELECTED_SUBJECT_ID)
             prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] = -1L

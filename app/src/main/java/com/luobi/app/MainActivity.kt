@@ -43,10 +43,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.luobi.app.data.local.TodoEntity
 import com.luobi.app.data.repository.AppPreferencesState
 import com.luobi.app.data.repository.LuoBiRepository
 import com.luobi.app.timer.FocusTimerController
 import com.luobi.app.ui.analytics.AnalyticsScreen
+import com.luobi.app.ui.calendar.AllTodosScreen
+import com.luobi.app.ui.calendar.CalendarHubScreen
+import com.luobi.app.ui.calendar.DailyReviewBottomSheet
+import com.luobi.app.ui.calendar.PhotoFullscreenViewerDialog
+import com.luobi.app.ui.calendar.TodoEditorBottomSheet
 import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberReduceMotion
@@ -65,7 +71,14 @@ enum class OverlayScreen {
     NONE,
     SUBJECTS,
     FOCUS_TIMER,
+    ALL_TODOS,
 }
+
+private data class PhotoViewerRequest(
+    val paths: List<String>,
+    val initialIndex: Int,
+    val onDeletePhoto: ((String) -> Unit)?,
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -124,6 +137,16 @@ fun LuoBiAppRoot(
     var overlayScreen by remember { mutableStateOf(OverlayScreen.NONE) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
+    // 全局复用的阶段 3 抽屉 / 全屏看图状态
+    var todoEditorRequest by remember { mutableStateOf<Pair<TodoEntity?, LocalDate>?>(null) }
+    var dailyReviewTargetDate by remember { mutableStateOf<LocalDate?>(null) }
+    var photoViewerRequest by remember { mutableStateOf<PhotoViewerRequest?>(null) }
+
+    // 启动时静默兜底清理无引用的孤立照片文件
+    LaunchedEffect(Unit) {
+        repository.cleanupOrphanPhotos()
+    }
+
     // 点击通知栏直达专注页
     LaunchedEffect(openTimerSignal) {
         if (openTimerSignal > 0) {
@@ -155,22 +178,60 @@ fun LuoBiAppRoot(
     val activeSubjects by repository.observeActiveSubjects().collectAsState(initial = emptyList())
     val allSessions by repository.observeAllSessions().collectAsState(initial = emptyList())
     val primaryGoal by repository.observePrimaryGoal().collectAsState(initial = null)
-    val todayTodos by repository.observeTodosByDate(today).collectAsState(initial = emptyList())
-    val todayReview by repository.observeReviewByDate(today).collectAsState(initial = null)
+    val allTodos by repository.observeAllTodos().collectAsState(initial = emptyList())
+    val allPhotos by repository.observeAllPhotos().collectAsState(initial = emptyList())
+    val allDailyReviews by repository.observeAllDailyReviews().collectAsState(initial = emptyList())
+    val allNotes by repository.observeAllNotes().collectAsState(initial = emptyList())
+    val allStuckPoints by repository.observeAllStuckPoints().collectAsState(initial = emptyList())
+    val allWeeklyReviews by repository.observeAllWeeklyReviews().collectAsState(initial = emptyList())
     val latestFirstThingReview by repository.observeLatestFirstThing(today).collectAsState(initial = null)
-    val todaySparkNotes by repository.observeNotesByDate(today).collectAsState(initial = emptyList())
     val timerState by timerController.uiState.collectAsState()
 
     val allSubjectsMap = remember(allSubjects) { allSubjects.associateBy { it.id } }
+    val photosByTodoId = remember(allPhotos) {
+        allPhotos.filter { it.todoId != null }.groupBy { it.todoId!! }
+    }
     val todayEpoch = remember(today) { today.toEpochDay() }
+    val todayTodos = remember(allTodos, todayEpoch) {
+        allTodos
+            .filter { it.dateEpochDay == todayEpoch }
+            .sortedWith(compareBy<TodoEntity> { it.isDone }.thenByDescending { it.isFirstThing }.thenBy { it.sortOrder }.thenBy { it.id })
+    }
+    val todayFirstThingTodo = remember(todayTodos) {
+        todayTodos.firstOrNull { it.isFirstThing }
+    }
+    val todayReview = remember(allDailyReviews, todayEpoch) {
+        allDailyReviews.firstOrNull { it.dateEpochDay == todayEpoch }
+    }
+    val todaySparkNotes = remember(allNotes, todayEpoch) {
+        allNotes.filter { it.dateEpochDay == todayEpoch }
+    }
     val todayTotalSeconds = remember(allSessions, todayEpoch) {
         allSessions.filter { it.dateEpochDay == todayEpoch }.sumOf { it.durationSeconds }
     }
     val streakDays = remember(allSessions, today) {
         LuoBiRepository.calculateStreakDays(allSessions, today)
     }
-    val firstThingDone = prefs.firstThingDoneEpochDay == todayEpoch
-    val hasAnyData = allGroups.isNotEmpty() || allSubjects.isNotEmpty() || allSessions.isNotEmpty() || primaryGoal != null
+    val fallbackFirstThingDone = prefs.firstThingDoneEpochDay == todayEpoch
+    val hasAnyData = allGroups.isNotEmpty() ||
+        allSubjects.isNotEmpty() ||
+        allSessions.isNotEmpty() ||
+        primaryGoal != null ||
+        allTodos.isNotEmpty() ||
+        allDailyReviews.isNotEmpty() ||
+        allNotes.isNotEmpty() ||
+        allStuckPoints.isNotEmpty() ||
+        allWeeklyReviews.isNotEmpty()
+
+    val openPhotoViewer: (List<String>, Int, ((String) -> Unit)?) -> Unit = { paths, idx, onDelete ->
+        if (paths.isNotEmpty()) {
+            photoViewerRequest = PhotoViewerRequest(
+                paths = paths,
+                initialIndex = idx,
+                onDeletePhoto = onDelete,
+            )
+        }
+    }
 
     AnimatedContent(
         targetState = overlayScreen,
@@ -287,6 +348,36 @@ fun LuoBiAppRoot(
                 )
             }
 
+            OverlayScreen.ALL_TODOS -> {
+                AllTodosScreen(
+                    allTodos = allTodos,
+                    allPhotos = allPhotos,
+                    activeSubjects = activeSubjects,
+                    allSubjectsMap = allSubjectsMap,
+                    hapticsEnabled = prefs.hapticsEnabled,
+                    onBack = { overlayScreen = OverlayScreen.NONE },
+                    onOpenTodoEditor = { todo, date ->
+                        todoEditorRequest = todo to date
+                    },
+                    onToggleTodoDone = { todo ->
+                        scope.launch { repository.toggleTodoDone(todo) }
+                    },
+                    onDeferTodo = { todo, targetDate ->
+                        scope.launch { repository.deferTodoToDate(todo, targetDate) }
+                    },
+                    onDeleteTodoWithSnapshot = { id ->
+                        repository.deleteTodoWithSnapshot(id)
+                    },
+                    onRestoreDeletedTodo = { snap ->
+                        repository.restoreDeletedTodo(snap)
+                    },
+                    onFinalizeDeletedPhotoFiles = { paths ->
+                        repository.finalizeDeletedPhotoFiles(paths)
+                    },
+                    onOpenPhotoViewer = openPhotoViewer,
+                )
+            }
+
             OverlayScreen.NONE -> {
                 Scaffold(
                     modifier = Modifier
@@ -321,13 +412,15 @@ fun LuoBiAppRoot(
                                     todayTotalSeconds = todayTotalSeconds,
                                     dailyGoalMinutes = prefs.dailyGoalMinutes,
                                     streakDays = streakDays,
-                                    firstThingText = latestFirstThingReview?.nextFirstThing,
-                                    firstThingDone = firstThingDone,
+                                    firstThingTodo = todayFirstThingTodo,
+                                    fallbackFirstThingText = latestFirstThingReview?.nextFirstThing,
+                                    fallbackFirstThingDone = fallbackFirstThingDone,
                                     todayReview = todayReview,
                                     todayTodos = todayTodos,
+                                    photosByTodoId = photosByTodoId,
                                     timerState = timerState,
                                     hapticsEnabled = prefs.hapticsEnabled,
-                                    hasAnyHistoricalData = allSessions.isNotEmpty() || allGroups.isNotEmpty(),
+                                    hasAnyHistoricalData = hasAnyData,
                                     onSelectSubject = { subjId ->
                                         scope.launch { repository.setSelectedSubjectId(subjId) }
                                     },
@@ -344,22 +437,30 @@ fun LuoBiAppRoot(
                                     },
                                     onToggleFirstThing = {
                                         scope.launch {
-                                            repository.setFirstThingDoneForToday(today, !firstThingDone)
+                                            if (todayFirstThingTodo != null) {
+                                                repository.toggleTodoDone(todayFirstThingTodo)
+                                            } else {
+                                                repository.setFirstThingDoneForToday(today, !fallbackFirstThingDone)
+                                            }
                                         }
                                     },
-                                    onSaveQuickReview = { stamp, summary, nextFirstThing ->
-                                        scope.launch {
-                                            repository.saveQuickDailyReview(today, stamp, summary, nextFirstThing)
-                                        }
+                                    onEditFirstThingTodo = { todo ->
+                                        todoEditorRequest = todo to today
+                                    },
+                                    onOpenDailyReview = {
+                                        dailyReviewTargetDate = today
                                     },
                                     onToggleTodo = { todo ->
                                         scope.launch { repository.toggleTodoDone(todo) }
                                     },
-                                    onAddTodo = { title, subjectId ->
-                                        scope.launch { repository.addTodo(title, today, subjectId) }
+                                    onOpenTodoDetail = { todo ->
+                                        todoEditorRequest = todo to LocalDate.ofEpochDay(todo.dateEpochDay)
                                     },
-                                    onNavigateToCalendar = {
-                                        currentDestination = LuoBiDestination.CALENDAR
+                                    onOpenAddTodo = {
+                                        todoEditorRequest = null to today
+                                    },
+                                    onOpenAllTodos = {
+                                        overlayScreen = OverlayScreen.ALL_TODOS
                                     },
                                     onSubjectsClick = {
                                         overlayScreen = OverlayScreen.SUBJECTS
@@ -372,10 +473,97 @@ fun LuoBiAppRoot(
                                     },
                                 )
 
-                                LuoBiDestination.CALENDAR -> StagePlaceholderScreen(
-                                    title = "日历",
-                                    subtitle = "月/周手势切换、待办顺延\n计时轴与每日一分钟复盘",
-                                    stageHint = "阶段 3 上线",
+                                LuoBiDestination.CALENDAR -> CalendarHubScreen(
+                                    activeSubjects = activeSubjects,
+                                    allSubjectsMap = allSubjectsMap,
+                                    allSessions = allSessions,
+                                    allTodos = allTodos,
+                                    allPhotos = allPhotos,
+                                    allDailyReviews = allDailyReviews,
+                                    allNotes = allNotes,
+                                    allStuckPoints = allStuckPoints,
+                                    allWeeklyReviews = allWeeklyReviews,
+                                    hapticsEnabled = prefs.hapticsEnabled,
+                                    onOpenAllTodos = {
+                                        overlayScreen = OverlayScreen.ALL_TODOS
+                                    },
+                                    onOpenTodoEditor = { todo, date ->
+                                        todoEditorRequest = todo to date
+                                    },
+                                    onToggleTodoDone = { todo ->
+                                        scope.launch { repository.toggleTodoDone(todo) }
+                                    },
+                                    onDeferTodo = { todo, target ->
+                                        scope.launch { repository.deferTodoToDate(todo, target) }
+                                    },
+                                    onDeleteTodoWithSnapshot = { id ->
+                                        repository.deleteTodoWithSnapshot(id)
+                                    },
+                                    onRestoreDeletedTodo = { snap ->
+                                        repository.restoreDeletedTodo(snap)
+                                    },
+                                    onFinalizeDeletedPhotoFiles = { paths ->
+                                        repository.finalizeDeletedPhotoFiles(paths)
+                                    },
+                                    onOpenPhotoViewer = openPhotoViewer,
+                                    onOpenDailyReview = { date ->
+                                        dailyReviewTargetDate = date
+                                    },
+                                    onStartFocusForDate = { _ ->
+                                        if (activeSubjects.isNotEmpty()) {
+                                            val target = activeSubjects.firstOrNull { it.id == prefs.selectedSubjectId }
+                                                ?: activeSubjects.first()
+                                            timerController.selectSubjectIfIdle(target.id, target.name)
+                                            overlayScreen = OverlayScreen.FOCUS_TIMER
+                                        } else {
+                                            overlayScreen = OverlayScreen.SUBJECTS
+                                        }
+                                    },
+                                    onAddSparkNote = { content, date ->
+                                        scope.launch { repository.addSparkNote(content, date) }
+                                    },
+                                    onConvertNoteToTodo = { note ->
+                                        repository.convertSparkNoteToTodo(note)
+                                    },
+                                    onConvertNoteToStuckPoint = { note ->
+                                        repository.convertSparkNoteToStuckPoint(note)
+                                    },
+                                    onDeleteSparkNote = { note ->
+                                        repository.deleteSparkNote(note.id)
+                                    },
+                                    onRestoreSparkNote = { note ->
+                                        repository.restoreSparkNote(note)
+                                    },
+                                    onSaveStuckPoint = { existing, content, subjectId, note, solution, resolved, kept, removed ->
+                                        repository.saveStuckPointDetail(
+                                            existing = existing,
+                                            content = content,
+                                            subjectId = subjectId,
+                                            detailNote = note,
+                                            causeAndSolution = solution,
+                                            isResolved = resolved,
+                                            keptPhotoPaths = kept,
+                                            removedPhotoPaths = removed,
+                                        )
+                                    },
+                                    onImportPhotos = { uris ->
+                                        repository.importLocalPhotos(uris)
+                                    },
+                                    onToggleStuckPointResolved = { item, resolved ->
+                                        repository.setStuckPointResolved(item.id, resolved)
+                                    },
+                                    onDeleteStuckPointWithSnapshot = { id ->
+                                        repository.deleteStuckPointWithSnapshot(id)
+                                    },
+                                    onRestoreDeletedStuckPoint = { snap ->
+                                        repository.restoreDeletedStuckPoint(snap)
+                                    },
+                                    onSaveWeeklyReview = { weekStart, highlights, blockers, nextPlan ->
+                                        repository.saveWeeklyReview(weekStart, highlights, blockers, nextPlan)
+                                    },
+                                    onLoadDemoData = {
+                                        scope.launch { repository.loadDemoData() }
+                                    },
                                 )
 
                                 LuoBiDestination.ANALYTICS -> AnalyticsScreen(
@@ -409,6 +597,100 @@ fun LuoBiAppRoot(
                 }
             }
         }
+    }
+
+    // 全局待办详情/新建抽屉
+    todoEditorRequest?.let { (editingTodo, initDate) ->
+        val currentPhotos = editingTodo?.let { photosByTodoId[it.id].orEmpty() } ?: emptyList()
+        TodoEditorBottomSheet(
+            editingTodo = editingTodo,
+            initialDate = initDate,
+            initialPhotos = currentPhotos,
+            activeSubjects = activeSubjects,
+            defaultSubjectId = prefs.selectedSubjectId,
+            hapticsEnabled = prefs.hapticsEnabled,
+            onDismiss = { todoEditorRequest = null },
+            onImportPhotos = { uris -> repository.importLocalPhotos(uris) },
+            onFinalizeUnusedPhotos = { paths -> repository.finalizeDeletedPhotoFiles(paths) },
+            onSave = { existing, title, date, subjectId, isDone, note, isFirstThing, isStuckPoint, kept, removed ->
+                scope.launch {
+                    repository.saveTodoDetail(
+                        existing = existing,
+                        title = title,
+                        date = date,
+                        subjectId = subjectId,
+                        isDone = isDone,
+                        note = note,
+                        isFirstThing = isFirstThing,
+                        isStuckPoint = isStuckPoint,
+                        keptPhotoPaths = kept,
+                        removedPhotoPaths = removed,
+                    )
+                }
+            },
+            onDelete = editingTodo?.let { target ->
+                {
+                    scope.launch {
+                        val snap = repository.deleteTodoWithSnapshot(target.id)
+                        if (snap != null) {
+                            repository.finalizeDeletedPhotoFiles(snap.photos.map { it.relativePath })
+                        }
+                    }
+                }
+            },
+            onOpenPhotoViewer = openPhotoViewer,
+        )
+    }
+
+    // 全局完整每日复盘抽屉
+    dailyReviewTargetDate?.let { reviewDate ->
+        val epoch = reviewDate.toEpochDay()
+        val existingRev = allDailyReviews.firstOrNull { it.dateEpochDay == epoch }
+        val dayFocusSec = allSessions.filter { it.dateEpochDay == epoch }.sumOf { it.durationSeconds }
+        val dayTodosList = allTodos.filter { it.dateEpochDay == epoch }
+        DailyReviewBottomSheet(
+            date = reviewDate,
+            existing = existingRev,
+            dayFocusSeconds = dayFocusSec,
+            dayTodosDoneCount = dayTodosList.count { it.isDone },
+            dayTodosTotalCount = dayTodosList.size,
+            hapticsEnabled = prefs.hapticsEnabled,
+            onDismiss = { dailyReviewTargetDate = null },
+            onCheckNextDayFirstThing = { nextDate -> repository.getFirstThingTodoForDate(nextDate) },
+            onSave = { d, stamp, harvest, weakness, nextFirst, sync ->
+                repository.saveDailyReview(
+                    date = d,
+                    stamp = stamp,
+                    harvest = harvest,
+                    weakness = weakness,
+                    nextFirstThing = nextFirst,
+                    syncToNextDayFirstThing = sync,
+                )
+            },
+        )
+    }
+
+    // 全局全屏看图器（双指缩放 / 双击放大 / 左右滑切 / 删除单张）
+    photoViewerRequest?.let { req ->
+        PhotoFullscreenViewerDialog(
+            photoPaths = req.paths,
+            initialIndex = req.initialIndex,
+            onDismiss = { photoViewerRequest = null },
+            onDeletePhoto = req.onDeletePhoto?.let { deleteCb ->
+                { pathToDelete ->
+                    deleteCb(pathToDelete)
+                    val remaining = req.paths.filterNot { it == pathToDelete }
+                    photoViewerRequest = if (remaining.isEmpty()) {
+                        null
+                    } else {
+                        req.copy(
+                            paths = remaining,
+                            initialIndex = req.initialIndex.coerceAtMost(remaining.lastIndex),
+                        )
+                    }
+                }
+            },
+        )
     }
 
     if (showSettingsSheet) {

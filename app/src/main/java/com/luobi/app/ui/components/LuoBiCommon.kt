@@ -38,7 +38,8 @@ fun subjectColorOptionOf(colorId: String): SubjectColorOption {
 /**
  * 多行逐行墨线划过文字：
  * 根据 TextLayoutResult 精确读取每一行的起止像素宽度和垂直中线，
- * 按进度从第 1 行到最后一行逐行连续划出，不会在两行正中间横穿一条线。
+ * 按进度从第 1 行到最后一行逐行连续划出；进度达到终点时确保所有行无遗漏完整划过。
+ * 提示：调用方应通过调整 color 的透明度来淡化完成文字，避免对外部容器叠乘 alpha 导致墨线过淡。
  */
 @Composable
 fun InkStrikethroughText(
@@ -49,10 +50,10 @@ fun InkStrikethroughText(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Ellipsis,
-    strokeColor: Color = color.copy(alpha = 0.86f),
-    strokeWidth: Dp = 1.5.dp,
+    strokeColor: Color = LuoBiColors.InkPrimary.copy(alpha = 0.76f),
+    strokeWidth: Dp = 1.65.dp,
 ) {
-    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var layoutResult by remember(text, maxLines) { mutableStateOf<TextLayoutResult?>(null) }
 
     Text(
         text = text,
@@ -73,10 +74,27 @@ fun InkStrikethroughText(
             val totalWidth = lineWidths.sum()
             if (totalWidth <= 0f) return@drawWithContent
 
-            var remaining = totalWidth * clamped
             val pxStroke = strokeWidth.toPx()
-            val yNudge = 0.6.dp.toPx()
+            val yNudge = 0.5.dp.toPx()
 
+            if (clamped >= 0.999f) {
+                for (i in 0 until layout.lineCount) {
+                    val width = lineWidths[i]
+                    if (width <= 0f) continue
+                    val startX = layout.getLineLeft(i)
+                    val centerY = (layout.getLineTop(i) + layout.getLineBottom(i)) / 2f + yNudge
+                    drawLine(
+                        color = strokeColor,
+                        start = Offset(startX, centerY),
+                        end = Offset(startX + width, centerY),
+                        strokeWidth = pxStroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                return@drawWithContent
+            }
+
+            var remaining = totalWidth * clamped
             for (i in 0 until layout.lineCount) {
                 if (remaining <= 0f) break
                 val width = lineWidths[i]
@@ -98,20 +116,31 @@ fun InkStrikethroughText(
 }
 
 fun formatChineseDate(date: LocalDate): String {
-    val weekDay = when (date.dayOfWeek) {
-        DayOfWeek.MONDAY -> "星期一"
-        DayOfWeek.TUESDAY -> "星期二"
-        DayOfWeek.WEDNESDAY -> "星期三"
-        DayOfWeek.THURSDAY -> "星期四"
-        DayOfWeek.FRIDAY -> "星期五"
-        DayOfWeek.SATURDAY -> "星期六"
-        DayOfWeek.SUNDAY -> "星期日"
-    }
+    val weekDay = chineseWeekdayName(date.dayOfWeek)
     return "${date.monthValue} 月 ${date.dayOfMonth} 日 · $weekDay"
+}
+
+fun chineseWeekdayName(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
+    DayOfWeek.MONDAY -> "星期一"
+    DayOfWeek.TUESDAY -> "星期二"
+    DayOfWeek.WEDNESDAY -> "星期三"
+    DayOfWeek.THURSDAY -> "星期四"
+    DayOfWeek.FRIDAY -> "星期五"
+    DayOfWeek.SATURDAY -> "星期六"
+    DayOfWeek.SUNDAY -> "星期日"
 }
 
 fun formatShortChineseDate(date: LocalDate): String {
     return "${date.monthValue}月${date.dayOfMonth}日"
+}
+
+fun formatRelativeDateLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String {
+    return when (date) {
+        today -> "今天"
+        today.minusDays(1) -> "昨天"
+        today.plusDays(1) -> "明天"
+        else -> formatShortChineseDate(date)
+    }
 }
 
 fun formatDurationHuman(totalSeconds: Long): String {
@@ -175,6 +204,7 @@ fun formatTimerClock(totalSeconds: Long): String {
 }
 
 private val timeHmFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val dateTimeShortFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日 HH:mm")
 
 fun formatTimeHm(millis: Long): String {
     return Instant.ofEpochMilli(millis)
@@ -183,13 +213,23 @@ fun formatTimeHm(millis: Long): String {
         .format(timeHmFormatter)
 }
 
+fun formatDateTimeShort(millis: Long): String {
+    if (millis <= 0L) return ""
+    return Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .toLocalDateTime()
+        .format(dateTimeShortFormatter)
+}
+
 /**
- * 暖纸极简手绘风占位插画（收到正式空状态插画图片前使用，保证空状态依然有书房呼吸感）。
+ * 暖纸极简手绘风空状态插画。
  */
 enum class EmptyIllustrationKind {
     DESK_NOTEBOOK,
     SUBJECT_TAGS,
     ANALYTICS_CHART,
+    CALENDAR_DESK,
+    BLOCKER_LIGHT,
 }
 
 @Composable
@@ -202,7 +242,6 @@ fun LuoBiEmptyIllustration(
         val h = size.height
         val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
 
-        // 柔和的米色圆底
         drawCircle(
             color = LuoBiColors.SecondaryFill.copy(alpha = 0.85f),
             radius = w * 0.42f,
@@ -211,7 +250,6 @@ fun LuoBiEmptyIllustration(
 
         when (kind) {
             EmptyIllustrationKind.DESK_NOTEBOOK -> {
-                // 素雅摊开笔记本 + 钢笔线条
                 drawRoundRect(
                     color = LuoBiColors.CardIvory,
                     topLeft = Offset(w * 0.22f, h * 0.25f),
@@ -239,14 +277,12 @@ fun LuoBiEmptyIllustration(
                     strokeWidth = 2.dp.toPx(),
                     cap = StrokeCap.Round,
                 )
-                // 朱砂小印点缀
                 drawRoundRect(
                     color = LuoBiColors.StampVermilion.copy(alpha = 0.78f),
                     topLeft = Offset(w * 0.58f, h * 0.58f),
                     size = Size(w * 0.11f, w * 0.11f),
                     cornerRadius = CornerRadius(2.5.dp.toPx()),
                 )
-                // 斜放钢笔
                 drawLine(
                     color = LuoBiColors.AccentPine,
                     start = Offset(w * 0.62f, h * 0.64f),
@@ -257,7 +293,6 @@ fun LuoBiEmptyIllustration(
             }
 
             EmptyIllustrationKind.SUBJECT_TAGS -> {
-                // 叠放的科目标签卡
                 drawRoundRect(
                     color = LuoBiColors.CardIvory,
                     topLeft = Offset(w * 0.20f, h * 0.26f),
@@ -297,7 +332,6 @@ fun LuoBiEmptyIllustration(
             }
 
             EmptyIllustrationKind.ANALYTICS_CHART -> {
-                // 柔和的柱状与上升折线
                 val baseY = h * 0.72f
                 drawLine(
                     color = LuoBiColors.DividerStroke,
@@ -333,6 +367,83 @@ fun LuoBiEmptyIllustration(
                     color = LuoBiColors.StampVermilion,
                     radius = 3.5.dp.toPx(),
                     center = Offset(w * 0.72f, h * 0.28f),
+                )
+            }
+
+            EmptyIllustrationKind.CALENDAR_DESK -> {
+                // 极简台历 + 朱砂当日印点
+                drawRoundRect(
+                    color = LuoBiColors.CardIvory,
+                    topLeft = Offset(w * 0.20f, h * 0.26f),
+                    size = Size(w * 0.60f, h * 0.50f),
+                    cornerRadius = CornerRadius(9.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                    topLeft = Offset(w * 0.20f, h * 0.26f),
+                    size = Size(w * 0.60f, h * 0.50f),
+                    cornerRadius = CornerRadius(9.dp.toPx()),
+                    style = stroke,
+                )
+                drawLine(
+                    color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                    start = Offset(w * 0.20f, h * 0.40f),
+                    end = Offset(w * 0.80f, h * 0.40f),
+                    strokeWidth = 1.8.dp.toPx(),
+                )
+                // 挂环
+                drawLine(
+                    color = LuoBiColors.AccentPine,
+                    start = Offset(w * 0.36f, h * 0.20f),
+                    end = Offset(w * 0.36f, h * 0.30f),
+                    strokeWidth = 2.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = LuoBiColors.AccentPine,
+                    start = Offset(w * 0.64f, h * 0.20f),
+                    end = Offset(w * 0.64f, h * 0.30f),
+                    strokeWidth = 2.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                // 日期微点阵
+                for (r in 0..1) {
+                    for (c in 0..2) {
+                        val cx = w * (0.34f + c * 0.16f)
+                        val cy = h * (0.52f + r * 0.14f)
+                        drawCircle(
+                            color = if (r == 0 && c == 1) LuoBiColors.StampVermilion else LuoBiColors.DividerStroke,
+                            radius = if (r == 0 && c == 1) 4.dp.toPx() else 3.dp.toPx(),
+                            center = Offset(cx, cy),
+                        )
+                    }
+                }
+            }
+
+            EmptyIllustrationKind.BLOCKER_LIGHT -> {
+                // 清空卡点的书签与对勾
+                drawRoundRect(
+                    color = LuoBiColors.CardIvory,
+                    topLeft = Offset(w * 0.26f, h * 0.22f),
+                    size = Size(w * 0.48f, h * 0.56f),
+                    cornerRadius = CornerRadius(10.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = LuoBiColors.AccentPine.copy(alpha = 0.6f),
+                    topLeft = Offset(w * 0.26f, h * 0.22f),
+                    size = Size(w * 0.48f, h * 0.56f),
+                    cornerRadius = CornerRadius(10.dp.toPx()),
+                    style = stroke,
+                )
+                val checkPath = Path().apply {
+                    moveTo(w * 0.39f, h * 0.50f)
+                    lineTo(w * 0.47f, h * 0.58f)
+                    lineTo(w * 0.62f, h * 0.42f)
+                }
+                drawPath(
+                    path = checkPath,
+                    color = LuoBiColors.AccentPine,
+                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
                 )
             }
         }

@@ -352,7 +352,7 @@ fun SettingsBottomSheet(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "可一键载入含阶段分组、归档科目与近两个月记录的演示数据，随时一键清空回归纯净空状态。",
+                        text = "可一键载入含阶段分组、近两月时长记录、带示意图待办、复盘与卡点池的演示数据，随时一键清空并清理私有目录照片回归纯净空状态。",
                         style = MaterialTheme.typography.labelMedium,
                         color = LuoBiColors.InkSecondary,
                     )
@@ -441,7 +441,7 @@ fun SettingsBottomSheet(
             title = { Text("清空本地全部数据？", color = LuoBiColors.InkPrimary) },
             text = {
                 Text(
-                    "将清除当前所有科目、专注时长、待办、闪念与目标记录，恢复为纯净空状态。此操作不可撤销。",
+                    "将清除当前所有科目、专注时长、待办及本地照片文件、闪念、每日/周复盘、卡点池与目标记录，恢复为纯净空状态。此操作不可撤销。",
                     color = LuoBiColors.InkSecondary,
                 )
             },

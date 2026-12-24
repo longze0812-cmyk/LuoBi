@@ -1,6 +1,7 @@
 package com.luobi.app.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "goals")
@@ -55,6 +56,26 @@ data class TodoEntity(
     val isDailyRepeat: Boolean = false,
     val sortOrder: Int = 0,
     val completedAtMillis: Long? = null,
+    val note: String = "",
+    val isFirstThing: Boolean = false,
+    val isStuckPoint: Boolean = false,
+    val createdAtMillis: Long = 0L,
+)
+
+@Entity(
+    tableName = "photo_attachments",
+    indices = [
+        Index(value = ["todoId"]),
+        Index(value = ["stuckPointId"]),
+    ],
+)
+data class PhotoAttachmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val todoId: Long? = null,
+    val stuckPointId: Long? = null,
+    val relativePath: String,
+    val sortOrder: Int = 0,
+    val createdAtMillis: Long = 0L,
 )
 
 @Entity(tableName = "daily_notes")
@@ -76,11 +97,11 @@ data class DailyPhotoEntity(
 @Entity(tableName = "daily_reviews")
 data class DailyReviewEntity(
     @PrimaryKey val dateEpochDay: Long,
-    val stamp: String? = null, // 笃定 / 平稳 / 专注 / 疲惫 / 走神
+    val stamp: String? = null, // 笃定 / 平稳 / 略浮躁 / 疲惫（向后兼容旧词条）
     val templateType: String = "general", // general / exam / free
-    val fieldOne: String = "",
-    val fieldTwo: String = "",
-    val nextFirstThing: String = "",
+    val fieldOne: String = "", // 今日收获 / 推进
+    val fieldTwo: String = "", // 今日不足 / 注意点
+    val nextFirstThing: String = "", // 明天第一件事
     val updatedAtMillis: Long = 0,
 )
 
@@ -93,13 +114,18 @@ data class StuckPointEntity(
     val isResolved: Boolean = false,
     val resolvedDateEpochDay: Long? = null,
     val createdAtMillis: Long = 0,
+    val sourceTodoId: Long? = null,
+    val detailNote: String = "",
+    val causeAndSolution: String = "",
 )
 
 @Entity(tableName = "weekly_reviews")
 data class WeeklyReviewEntity(
     @PrimaryKey val weekStartEpochDay: Long,
-    val nextWeekAdjustment: String = "",
+    val nextWeekAdjustment: String = "", // 下周调整计划
     val updatedAtMillis: Long = 0,
+    val highlights: String = "", // 本周收获
+    val blockersReflection: String = "", // 卡点与走神反思
 )
 
 @Entity(tableName = "resource_folders")
