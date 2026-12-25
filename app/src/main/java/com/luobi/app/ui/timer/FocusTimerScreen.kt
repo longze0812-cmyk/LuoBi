@@ -97,6 +97,8 @@ import com.luobi.app.data.local.ResourceItemEntity
 import com.luobi.app.data.local.StudySessionEntity
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.ui.resources.FocusResourcesDrawerSheet
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luobi.app.timer.FocusTimerService
 import com.luobi.app.timer.FocusTimerUiState
 import com.luobi.app.timer.TimerMode
 import com.luobi.app.timer.TimerStatus
@@ -106,6 +108,7 @@ import com.luobi.app.ui.components.formatDurationHuman
 import com.luobi.app.ui.components.formatShortChineseDate
 import com.luobi.app.ui.components.formatTimeHm
 import com.luobi.app.ui.components.formatTimerClock
+import com.luobi.app.ui.components.isNotificationUsable
 import com.luobi.app.ui.components.subjectColorOptionOf
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
@@ -113,13 +116,25 @@ import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
 
+private data class FocusTimerHeaderMeta(
+    val status: TimerStatus,
+    val mode: TimerMode,
+    val subjectId: Long,
+    val subjectName: String,
+    val targetDurationSeconds: Long,
+    val isActiveSession: Boolean,
+)
+
 @Composable
 fun FocusTimerScreen(
-    timerState: FocusTimerUiState,
+    timerFlow: StateFlow<FocusTimerUiState>,
     activeSubjects: List<SubjectEntity>,
     allSubjectsMap: Map<Long, SubjectEntity>,
     selectedSubjectId: Long?,
@@ -160,6 +175,32 @@ fun FocusTimerScreen(
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val reduceMotion = rememberReduceMotion()
 
+    // 外层仅订阅低频结构态（状态/模式/科目/目标分钟），计时期间 5Hz 走时不触发整棵 1900 行页面树重组！
+    val initialMeta = remember(timerFlow) {
+        val snap = timerFlow.value
+        FocusTimerHeaderMeta(
+            status = snap.status,
+            mode = snap.mode,
+            subjectId = snap.subjectId,
+            subjectName = snap.subjectName,
+            targetDurationSeconds = snap.targetDurationSeconds,
+            isActiveSession = snap.isActiveSession,
+        )
+    }
+    val metaFlow = remember(timerFlow) {
+        timerFlow.map { s ->
+            FocusTimerHeaderMeta(
+                status = s.status,
+                mode = s.mode,
+                subjectId = s.subjectId,
+                subjectName = s.subjectName,
+                targetDurationSeconds = s.targetDurationSeconds,
+                isActiveSession = s.isActiveSession,
+            )
+        }.distinctUntilChanged()
+    }
+    val timerState by metaFlow.collectAsStateWithLifecycle(initialValue = initialMeta)
+
     val currentSubject = remember(
         timerState.isActiveSession,
         timerState.subjectId,
@@ -188,21 +229,18 @@ fun FocusTimerScreen(
     val todaySessionCount = remember(recentSessions, todayEpoch) {
         recentSessions.count { it.dateEpochDay == todayEpoch }
     }
+    val recentHistorySessions = remember(recentSessions) {
+        recentSessions.take(40)
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    fun checkNotificationPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
+    var notifPermissionGranted by remember {
+        mutableStateOf(isNotificationUsable(context, FocusTimerService.CHANNEL_ONGOING))
     }
-    var notifPermissionGranted by remember { mutableStateOf(checkNotificationPermission()) }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                notifPermissionGranted = checkNotificationPermission()
+                notifPermissionGranted = isNotificationUsable(context, FocusTimerService.CHANNEL_ONGOING)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -224,15 +262,6 @@ fun FocusTimerScreen(
             showFinishSessionSheet = true
         }
     }
-
-    val animatedRingProgress by animateFloatAsState(
-        targetValue = timerState.ringProgress,
-        animationSpec = tween(
-            durationMillis = if (reduceMotion || timerState.status == TimerStatus.IDLE) 0 else 220,
-            easing = LinearEasing,
-        ),
-        label = "timer_ring_sweep",
-    )
 
     Column(
         modifier = Modifier
@@ -510,94 +539,12 @@ fun FocusTimerScreen(
                         .padding(horizontal = 20.dp, vertical = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
-                        modifier = Modifier.size(236.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val strokeWidth = 12.dp.toPx()
-                            val inset = strokeWidth / 2f
-                            val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
-                            val topLeft = Offset(inset, inset)
-
-                            drawArc(
-                                color = LuoBiColors.SecondaryFill,
-                                startAngle = -90f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                topLeft = topLeft,
-                                size = arcSize,
-                                style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                            )
-
-                            val sweep = if (timerState.status == TimerStatus.IDLE) {
-                                0f
-                            } else {
-                                (360f * animatedRingProgress).coerceAtLeast(3f)
-                            }
-                            if (sweep > 0f) {
-                                drawArc(
-                                    color = if (timerState.status == TimerStatus.COMPLETED) {
-                                        LuoBiColors.StampVermilion
-                                    } else {
-                                        subjectColor
-                                    },
-                                    startAngle = -90f,
-                                    sweepAngle = sweep,
-                                    useCenter = false,
-                                    topLeft = topLeft,
-                                    size = arcSize,
-                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                                )
-                            }
-                        }
-
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            val statusLabel = when (timerState.status) {
-                                TimerStatus.IDLE -> if (timerState.mode == TimerMode.COUNTDOWN) "倒计时就绪" else "正计时就绪"
-                                TimerStatus.RUNNING -> if (timerState.mode == TimerMode.COUNTDOWN) "专注倒计时" else "专注正计时"
-                                TimerStatus.PAUSED -> "已暂停"
-                                TimerStatus.COMPLETED -> "本轮专注已达成"
-                            }
-                            Text(
-                                text = statusLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (timerState.status == TimerStatus.COMPLETED) {
-                                    LuoBiColors.StampVermilion
-                                } else {
-                                    LuoBiColors.InkSecondary
-                                },
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            // 等宽数字（tabular），超过 1 小时自动微缩字号且单行不折行，绝不贴圆环边线
-                            val clockText = formatTimerClock(timerState.displaySeconds)
-                            val clockFontSize = if (clockText.length > 5) 36.sp else 46.sp
-                            val clockLineHeight = if (clockText.length > 5) 42.sp else 52.sp
-                            Text(
-                                text = clockText,
-                                style = MaterialTheme.typography.displayLarge.tabular().copy(
-                                    fontSize = clockFontSize,
-                                    lineHeight = clockLineHeight,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = LuoBiColors.InkPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val subText = when (timerState.status) {
-                                TimerStatus.IDLE -> "今日该科 ${formatDurationCompact(todaySubjectSeconds)}"
-                                TimerStatus.RUNNING -> "后台或息屏仍准确计时"
-                                TimerStatus.PAUSED -> "已累计 ${formatDurationHuman(timerState.elapsedSeconds)}"
-                                TimerStatus.COMPLETED -> "点击下方落笔存档"
-                            }
-                            Text(
-                                text = subText,
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                color = LuoBiColors.InkMuted,
-                            )
-                        }
-                    }
+                    FocusTimerDialBox(
+                        timerFlow = timerFlow,
+                        subjectColor = subjectColor,
+                        todaySubjectSeconds = todaySubjectSeconds,
+                        reduceMotion = reduceMotion,
+                    )
 
                     Spacer(modifier = Modifier.height(24.dp))
 
@@ -933,12 +880,13 @@ fun FocusTimerScreen(
 
     // 结束并落笔存档抽屉
     if (showFinishSessionSheet) {
+        val snap = remember(showFinishSessionSheet) { timerFlow.value }
         FinishSessionSheet(
-            subjectName = currentSubject?.name ?: timerState.subjectName.ifBlank { "专注" },
-            elapsedSeconds = if (timerState.status == TimerStatus.COMPLETED && timerState.mode == TimerMode.COUNTDOWN) {
-                timerState.targetDurationSeconds
+            subjectName = currentSubject?.name ?: snap.subjectName.ifBlank { "专注" },
+            elapsedSeconds = if (snap.status == TimerStatus.COMPLETED && snap.mode == TimerMode.COUNTDOWN) {
+                snap.targetDurationSeconds
             } else {
-                timerState.elapsedSeconds.coerceAtLeast(1L)
+                snap.elapsedSeconds.coerceAtLeast(1L)
             },
             onDismiss = { showFinishSessionSheet = false },
             onSave = { note ->
@@ -994,7 +942,7 @@ fun FocusTimerScreen(
     // 历史记录查看与编辑抽屉
     if (showHistorySheet) {
         SessionHistoryBottomSheet(
-            sessions = recentSessions.take(40),
+            sessions = recentHistorySessions,
             allSubjectsMap = allSubjectsMap,
             activeSubjects = activeSubjects,
             onDismiss = { showHistorySheet = false },
@@ -1004,6 +952,117 @@ fun FocusTimerScreen(
             },
             onDeleteSession = onDeleteSession,
         )
+    }
+}
+
+/**
+ * 隔离 5Hz 计时流的独立表盘叶子组件：
+ * 仅此 236dp 圆环与数字内部高频订阅 timerFlow，外部 1900 行页面在专注期间 0 重组。
+ */
+@Composable
+private fun FocusTimerDialBox(
+    timerFlow: StateFlow<FocusTimerUiState>,
+    subjectColor: Color,
+    todaySubjectSeconds: Long,
+    reduceMotion: Boolean,
+) {
+    val liveState by timerFlow.collectAsStateWithLifecycle()
+    val animatedRingProgressState = animateFloatAsState(
+        targetValue = liveState.ringProgress,
+        animationSpec = tween(
+            durationMillis = if (reduceMotion || liveState.status == TimerStatus.IDLE) 0 else 220,
+            easing = LinearEasing,
+        ),
+        label = "timer_ring_sweep",
+    )
+
+    Box(
+        modifier = Modifier.size(236.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokeWidth = 12.dp.toPx()
+            val inset = strokeWidth / 2f
+            val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+            val topLeft = Offset(inset, inset)
+            val ringStroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+
+            drawArc(
+                color = LuoBiColors.SecondaryFill,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = ringStroke,
+            )
+
+            val sweep = if (liveState.status == TimerStatus.IDLE) {
+                0f
+            } else {
+                (360f * animatedRingProgressState.value).coerceAtLeast(3f)
+            }
+            if (sweep > 0f) {
+                drawArc(
+                    color = if (liveState.status == TimerStatus.COMPLETED) {
+                        LuoBiColors.StampVermilion
+                    } else {
+                        subjectColor
+                    },
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = ringStroke,
+                )
+            }
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val statusLabel = when (liveState.status) {
+                TimerStatus.IDLE -> if (liveState.mode == TimerMode.COUNTDOWN) "倒计时就绪" else "正计时就绪"
+                TimerStatus.RUNNING -> if (liveState.mode == TimerMode.COUNTDOWN) "专注倒计时" else "专注正计时"
+                TimerStatus.PAUSED -> "已暂停"
+                TimerStatus.COMPLETED -> "本轮专注已达成"
+            }
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (liveState.status == TimerStatus.COMPLETED) {
+                    LuoBiColors.StampVermilion
+                } else {
+                    LuoBiColors.InkSecondary
+                },
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            val clockText = formatTimerClock(liveState.displaySeconds)
+            val clockFontSize = if (clockText.length > 5) 36.sp else 46.sp
+            val clockLineHeight = if (clockText.length > 5) 42.sp else 52.sp
+            Text(
+                text = clockText,
+                style = MaterialTheme.typography.displayLarge.tabular().copy(
+                    fontSize = clockFontSize,
+                    lineHeight = clockLineHeight,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = LuoBiColors.InkPrimary,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            val subText = when (liveState.status) {
+                TimerStatus.IDLE -> "今日该科 ${formatDurationCompact(todaySubjectSeconds)}"
+                TimerStatus.RUNNING -> "后台或息屏仍准确计时"
+                TimerStatus.PAUSED -> "已累计 ${formatDurationHuman(liveState.elapsedSeconds)}"
+                TimerStatus.COMPLETED -> "点击下方落笔存档"
+            }
+            Text(
+                text = subText,
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = LuoBiColors.InkMuted,
+            )
+        }
     }
 }
 
@@ -1090,6 +1149,7 @@ private fun SubjectPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .luobiSafeNavBarPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
@@ -1726,6 +1786,7 @@ private fun SessionHistoryBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .luobiSafeNavBarPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {

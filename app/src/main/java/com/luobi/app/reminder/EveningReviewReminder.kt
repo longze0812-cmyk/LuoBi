@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -17,10 +18,16 @@ import com.luobi.app.MainActivity
 import com.luobi.app.R
 import com.luobi.app.data.local.LuoBiPrefKeys
 import com.luobi.app.data.local.luobiDataStore
+import com.luobi.app.timer.FocusTimerService
+import com.luobi.app.timer.TimerMode
+import com.luobi.app.timer.TimerStateStore
+import com.luobi.app.timer.TimerStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.util.Calendar
 
 object EveningReviewReminderScheduler {
@@ -44,8 +51,38 @@ object EveningReviewReminderScheduler {
         }
     }
 
-    fun schedule(context: Context, enabled: Boolean, hour: Int, minute: Int) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    internal fun computeNextTriggerMillis(
+        hour: Int,
+        minute: Int,
+        nowMillis: Long = System.currentTimeMillis(),
+        forceNextDay: Boolean = false,
+    ): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (forceNextDay) {
+                add(Calendar.DAY_OF_YEAR, 1)
+                if (timeInMillis <= nowMillis + 5_000L) {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }
+            } else if (timeInMillis <= nowMillis + 5_000L) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        return cal.timeInMillis
+    }
+
+    fun schedule(
+        context: Context,
+        enabled: Boolean,
+        hour: Int,
+        minute: Int,
+        forceNextDay: Boolean = false,
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val intent = Intent(context, EveningReviewReminderReceiver::class.java)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -57,31 +94,28 @@ object EveningReviewReminderScheduler {
         if (!enabled) return
 
         ensureChannel(context)
-        val triggerCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
-            set(Calendar.MINUTE, minute.coerceIn(0, 59))
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis() + 5_000L) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
+        val triggerAt = computeNextTriggerMillis(
+            hour = hour,
+            minute = minute,
+            forceNextDay = forceNextDay,
+        )
         try {
             alarmManager.setAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP,
-                triggerCal.timeInMillis,
+                triggerAt,
                 pendingIntent,
             )
         } catch (_: SecurityException) {
             alarmManager.set(
                 AlarmManager.RTC_WAKEUP,
-                triggerCal.timeInMillis,
+                triggerAt,
                 pendingIntent,
             )
         }
     }
 
     fun showReminderNotification(context: Context) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -118,15 +152,26 @@ object EveningReviewReminderScheduler {
 class EveningReviewReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val prefs = context.luobiDataStore.data.first()
-                val enabled = prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false
-                if (enabled) {
-                    EveningReviewReminderScheduler.showReminderNotification(context)
-                    val hour = prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22
-                    val minute = prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0
-                    EveningReviewReminderScheduler.schedule(context, true, hour, minute)
+                runCatching {
+                    withTimeout(8_000L) {
+                        val prefs = context.luobiDataStore.data.first()
+                        val enabled = prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false
+                        if (enabled) {
+                            EveningReviewReminderScheduler.showReminderNotification(context)
+                            val hour = prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22
+                            val minute = prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0
+                            // 显式排期至次日，防止系统提前唤醒或 NTP 时钟回调导致同日重复提醒
+                            EveningReviewReminderScheduler.schedule(
+                                context = context,
+                                enabled = true,
+                                hour = hour,
+                                minute = minute,
+                                forceNextDay = true,
+                            )
+                        }
+                    }
                 }
             } finally {
                 pending.finish()
@@ -136,22 +181,70 @@ class EveningReviewReminderReceiver : BroadcastReceiver() {
 }
 
 /**
- * 手机重启或应用覆盖更新后，自动向系统重新登记已开启的「晚间复盘轻提醒」，
- * 防止重启后定时提醒失效。
+ * 手机重启、应用更新、手动修改时间或跨时区后，自动重算并重新登记「晚间复盘轻提醒」，
+ * 同时在重启后为未完成的运行中倒计时重新挂接唤醒闹钟（不触发后台 FGS，兼容 Android 15/16）。
  */
 class EveningReminderBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val supported = action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == Intent.ACTION_TIME_CHANGED ||
+            action == Intent.ACTION_TIMEZONE_CHANGED
+        if (!supported) return
+
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val prefs = context.luobiDataStore.data.first()
-                val enabled = prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false
-                if (enabled) {
-                    val hour = prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22
-                    val minute = prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0
-                    EveningReviewReminderScheduler.schedule(context, true, hour, minute)
+                runCatching {
+                    withTimeout(8_000L) {
+                        val prefs = context.luobiDataStore.data.first()
+                        val enabled = prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false
+                        if (enabled) {
+                            val hour = prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22
+                            val minute = prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0
+                            EveningReviewReminderScheduler.schedule(context, true, hour, minute)
+                        }
+
+                        // 设备重启或包替换会清空系统闹钟，若存在运行中倒计时则重新登记到期闹钟
+                        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                            val store = TimerStateStore(context)
+                            val snap = store.read()
+                            if (snap.status == TimerStatus.RUNNING && snap.mode == TimerMode.COUNTDOWN) {
+                                val nowElapsed = SystemClock.elapsedRealtime()
+                                val nowWall = System.currentTimeMillis()
+                                val currentBoot = store.currentBootCount()
+                                val elapsedMs = snap.computeElapsedMs(nowElapsed, nowWall, currentBoot)
+                                val targetMs = snap.targetDurationSeconds * 1000L
+                                if (elapsedMs >= targetMs) {
+                                    if (!snap.completionNotified) {
+                                        val completedSnap = snap.copy(
+                                            status = TimerStatus.COMPLETED,
+                                            accumulatedMs = targetMs,
+                                            lastActiveWallMs = nowWall,
+                                            completionNotified = true,
+                                        )
+                                        store.write(completedSnap)
+                                        val subjectName = snap.subjectName.ifBlank { "专注学习" }
+                                        val mins = (snap.targetDurationSeconds / 60L).toInt().coerceAtLeast(1)
+                                        FocusTimerService.notifyCompleted(context, subjectName, mins)
+                                    }
+                                } else {
+                                    if (snap.bootCount >= 0 && currentBoot >= 0 && currentBoot != snap.bootCount) {
+                                        store.write(
+                                            snap.copy(
+                                                accumulatedMs = elapsedMs,
+                                                segmentStartElapsedRealtimeMs = nowElapsed,
+                                                segmentStartWallMs = nowWall,
+                                                bootCount = currentBoot,
+                                            ),
+                                        )
+                                    }
+                                    FocusTimerService.scheduleCountdownAlarm(context, targetMs - elapsedMs)
+                                }
+                            }
+                        }
+                    }
                 }
             } finally {
                 pending.finish()

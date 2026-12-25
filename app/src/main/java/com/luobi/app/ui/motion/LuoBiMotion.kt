@@ -2,13 +2,14 @@ package com.luobi.app.ui.motion
 
 import android.content.Context
 import android.provider.Settings
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -27,16 +27,25 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 在根 Theme 中一次性读取系统“减少动画”无障碍开关，通过 CompositionLocal 向下共享，
@@ -95,38 +104,85 @@ object LuoBiMotion {
 fun rememberReduceMotion(): Boolean = LocalReduceMotion.current
 
 /**
+ * 基于 IndicationNodeFactory + DrawModifierNode 的轻量按压缩放节点：
+ * 取代已弃用的 composed {}，避免全站近 200 处按钮各自创建子组合与常驻状态对象，
+ * 仅在按压态驱动绘制期缩放，点击抬手即刻响应。
+ */
+private object LuoBiPressIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        LuoBiPressIndicationNode(interactionSource)
+
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = System.identityHashCode(this)
+}
+
+private class LuoBiPressIndicationNode(
+    private val interactionSource: InteractionSource,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private val scaleAnim = Animatable(1f)
+    private var collectJob: Job? = null
+    private var animJob: Job? = null
+
+    override fun onAttach() {
+        collectJob = coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                val target = when (interaction) {
+                    is PressInteraction.Press -> LuoBiMotion.TapScalePressed
+                    is PressInteraction.Release, is PressInteraction.Cancel -> 1f
+                    else -> return@collect
+                }
+                animJob?.cancel()
+                animJob = launch {
+                    val reduceMotion = currentValueOf(LocalReduceMotion)
+                    if (reduceMotion) {
+                        scaleAnim.snapTo(target)
+                    } else {
+                        scaleAnim.animateTo(
+                            targetValue = target,
+                            animationSpec = tween(
+                                durationMillis = LuoBiMotion.TapDurationMs,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        animJob?.cancel()
+        animJob = null
+        collectJob?.cancel()
+        collectJob = null
+    }
+
+    override fun ContentDrawScope.draw() {
+        val s = scaleAnim.value
+        if (s != 1f) {
+            scale(scale = s, pivot = center) {
+                this@draw.drawContent()
+            }
+        } else {
+            drawContent()
+        }
+    }
+}
+
+/**
  * 第一档：轻快利落的按压反馈（缩放 0.97，110ms，无回弹）。
  * onClick 在点击抬手时立刻执行，绝不等待缩放动画完成。
  */
 fun Modifier.luobiPressFeedback(
     enabled: Boolean = true,
     onClick: () -> Unit,
-): Modifier = composed {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val reduceMotion = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) LuoBiMotion.TapScalePressed else 1f,
-        animationSpec = tween(
-            durationMillis = if (reduceMotion) 0 else LuoBiMotion.TapDurationMs,
-            easing = FastOutSlowInEasing,
-        ),
-        label = "press_scale",
-    )
-    this
-        .graphicsLayer {
-            if (scale != 1f) {
-                scaleX = scale
-                scaleY = scale
-            }
-        }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            onClick = onClick,
-        )
-}
+): Modifier = this.clickable(
+    interactionSource = null,
+    indication = LuoBiPressIndication,
+    enabled = enabled,
+    role = Role.Button,
+    onClick = onClick,
+)
 
 /**
  * 适配全面屏手势与 vivo OriginOS 等 ROM 的安全底部避让：
@@ -149,7 +205,7 @@ fun Modifier.luobiSafeNavBarPadding(minBottom: Dp = 20.dp): Modifier {
  * 懒加载保活切页容器（State 版本：暖切 0 重组 / 0 重测 / 0 重录绘制指令）：
  * - 首次切到某个标签时才挂载它，避免冷启动压力；
  * - 切走后保持页面处于已测量、已摆放状态，且 Modifier 链结构固定不变（绝不增删 Modifier 导致 RenderNode 失效重录）；
- * - 切页仅在 graphicsLayer（绘制/图层阶段）更新 alpha 与 translationX，120Hz 屏下稳定瞬切。
+ * - 切页仅在 graphicsLayer（绘制/图层阶段）更新 alpha 与 translationX，并屏蔽隐藏槽位的键盘焦点与无障碍语义。
  */
 @Composable
 fun <T> LuoBiKeepAliveTabHost(
@@ -157,8 +213,6 @@ fun <T> LuoBiKeepAliveTabHost(
     modifier: Modifier = Modifier,
     content: @Composable (T) -> Unit,
 ) {
-    // 关键：组合期绝不直接订阅 currentState.value！仅通过 snapshotFlow 在首次访问新标签时追加到 visited；
-    // 一旦访问过目标标签，后续暖切时本容器与 4 个子页面均 0 重组、0 布局、0 重录 RenderNode。
     val visited = remember { mutableStateListOf(currentState.value) }
     LaunchedEffect(currentState) {
         snapshotFlow { currentState.value }.collect { next ->
@@ -204,8 +258,6 @@ private fun <T> KeepAliveTabSlot(
     currentState: State<T>,
     content: @Composable (T) -> Unit,
 ) {
-    // 关键：currentState.value 仅在 graphicsLayer 与 semantics 闭包中读取，
-    // 绝不在组合阶段读取，因此切页时子页面 0 重组、Modifier 链 0 变更、RenderNode 0 失效重录！
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -217,6 +269,9 @@ private fun <T> KeepAliveTabSlot(
                     alpha = 0f
                     translationX = 100_000f
                 }
+            }
+            .focusProperties {
+                canFocus = (currentState.value == tab)
             }
             .semantics {
                 if (currentState.value != tab) {

@@ -72,9 +72,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -183,8 +188,11 @@ fun NoteResourceScreen(
         }
     }
 
-    suspend fun performSave(forceEvenIfEmpty: Boolean = false) {
-        if (!forceEvenIfEmpty && title.isBlank() && body.isBlank() && savedItem == null) return
+    val saveMutex = remember { Mutex() }
+
+    suspend fun performSave(forceEvenIfEmpty: Boolean = false) = saveMutex.withLock {
+        if (!forceEvenIfEmpty && !isDirty) return@withLock
+        if (!forceEvenIfEmpty && title.isBlank() && body.isBlank() && savedItem == null) return@withLock
         val updated = onSave(
             savedItem,
             title.ifBlank { "无标题笔记" },
@@ -230,7 +238,14 @@ fun NoteResourceScreen(
     }
 
     val wordCount = remember(body) { body.count { !it.isWhitespace() } }
-    val detectedUrls = remember(body) { extractDetectedUrls(body) }
+    val detectedUrls by produceState(initialValue = emptyList<String>(), key1 = body) {
+        if (body.isBlank()) {
+            value = emptyList()
+        } else {
+            delay(250L)
+            value = withContext(Dispatchers.Default) { extractDetectedUrls(body) }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -1556,6 +1571,7 @@ fun ImportDocumentConfirmSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .luobiSafeNavBarPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp, vertical = 16.dp),

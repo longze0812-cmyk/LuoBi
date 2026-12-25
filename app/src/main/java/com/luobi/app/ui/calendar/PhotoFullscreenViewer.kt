@@ -252,17 +252,26 @@ private fun ZoomableLocalPhotoPage(relativePath: String) {
                         if (pointerCount >= 2 || scale > 1.01f) {
                             val newScale = (scale * zoomChange).coerceIn(1f, 4f)
                             scale = newScale
+                            var consumedPan = pointerCount >= 2 || zoomChange != 1f
                             if (newScale <= 1.01f) {
                                 offset = Offset.Zero
                             } else {
                                 val maxX = (containerSize.width * (newScale - 1f)) / 2f
                                 val maxY = (containerSize.height * (newScale - 1f)) / 2f
-                                offset = Offset(
-                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY),
-                                )
+                                val prevX = offset.x
+                                val nextX = (offset.x + panChange.x).coerceIn(-maxX, maxX)
+                                val nextY = (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                offset = Offset(x = nextX, y = nextY)
+                                // 边缘未消耗横向位移时放行给 HorizontalPager 翻页，其余情况拦截防抖
+                                val movedHorizontally = kotlin.math.abs(nextX - prevX) > 0.5f
+                                val verticalDominant = kotlin.math.abs(panChange.y) > kotlin.math.abs(panChange.x)
+                                if (movedHorizontally || verticalDominant) {
+                                    consumedPan = true
+                                }
                             }
-                            event.changes.forEach { it.consume() }
+                            if (consumedPan) {
+                                event.changes.forEach { it.consume() }
+                            }
                         }
                     } while (event.changes.any { it.pressed })
                 }

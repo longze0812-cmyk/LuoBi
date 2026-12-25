@@ -80,7 +80,9 @@ import com.luobi.app.data.repository.AppPreferencesState
 import com.luobi.app.data.repository.LocalStorageStats
 import com.luobi.app.security.BiometricAuthHelper
 import com.luobi.app.security.findFragmentActivity
+import com.luobi.app.timer.FocusTimerService
 import com.luobi.app.ui.components.LocalTodayDate
+import com.luobi.app.ui.components.isNotificationUsable
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.resources.VaultChangePassphraseDialog
@@ -125,8 +127,8 @@ fun SettingsScreen(
     onChangeVaultPassphrase: suspend (oldPass: String, newPass: String) -> Result<Int>,
     onLoadStorageStats: suspend () -> LocalStorageStats,
     onCleanCacheAndOrphans: suspend () -> Long,
-    onLoadDemoData: () -> Unit,
-    onClearAllData: () -> Unit,
+    onLoadDemoData: suspend () -> Unit,
+    onClearAllData: suspend () -> Unit,
     onRequestNotificationPermission: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -136,19 +138,13 @@ fun SettingsScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val today = LocalTodayDate.current
-    fun checkNotificationPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
+    var notifGranted by remember(context) {
+        mutableStateOf(isNotificationUsable(context, FocusTimerService.CHANNEL_ONGOING))
     }
-    var notifGranted by remember(context) { mutableStateOf(checkNotificationPermission()) }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                notifGranted = checkNotificationPermission()
+                notifGranted = isNotificationUsable(context, FocusTimerService.CHANNEL_ONGOING)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1271,8 +1267,8 @@ fun SettingsScreen(
                     onClick = {
                         showLoadDemoConfirm = false
                         haptic.confirm()
-                        onLoadDemoData()
                         scope.launch {
+                            onLoadDemoData()
                             storageStats = onLoadStorageStats()
                             snackbarHostState.showSnackbar("已载入演示数据")
                         }
@@ -1308,8 +1304,8 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         showClearConfirm = false
-                        onClearAllData()
                         scope.launch {
+                            onClearAllData()
                             storageStats = onLoadStorageStats()
                             snackbarHostState.showSnackbar("已彻底重置为空白书房")
                         }

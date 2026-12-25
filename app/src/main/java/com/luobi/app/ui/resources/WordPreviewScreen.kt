@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -181,121 +184,125 @@ fun WordPreviewScreen(
 
             HorizontalDivider(color = LuoBiColors.DividerStroke)
 
-            // 主内容区
-            Column(
+            // 主内容区（LazyColumn 虚拟化分段渲染，长 Word 文档首帧顺滑零卡顿）
+            LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
             ) {
-                // 顶部醒目文档信息与外部打开入口卡片
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFFF3EFE6),
-                    border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                item(key = "word_banner", contentType = "banner") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFFF3EFE6),
+                        border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Description,
-                                contentDescription = null,
-                                tint = Color(0xFF3E5673),
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.originalFileName.ifBlank { item.title },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = LuoBiColors.InkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = Color(0xFF3E5673),
+                                    modifier = Modifier.size(20.dp),
                                 )
-                                Text(
-                                    text = "如需完整公式、表格或排版编辑，请用 WPS / Word 打开",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LuoBiColors.InkSecondary,
-                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.originalFileName.ifBlank { item.title },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = LuoBiColors.InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "如需完整公式、表格或排版编辑，请用 WPS / Word 打开",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LuoBiColors.InkSecondary,
+                                    )
+                                }
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
 
                 when {
                     isLoading -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 48.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(color = LuoBiColors.AccentPine)
+                        item(key = "word_loading", contentType = "state") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(color = LuoBiColors.AccentPine)
+                            }
                         }
                     }
 
                     previewResult?.isLegacyDoc == true -> {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = LuoBiColors.CardIvory,
-                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 22.dp, vertical = 28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                        item(key = "word_legacy", contentType = "state") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                color = LuoBiColors.CardIvory,
+                                border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
                             ) {
-                                Text(
-                                    text = "旧版 Word（.doc）格式",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = LuoBiColors.InkPrimary,
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "文件已安全存入本地资料库，因 .doc 为二进制旧格式暂不做内置正文提取，点击下方按钮即可直接唤起 WPS 或 Word 完整阅览。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = LuoBiColors.InkSecondary,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(modifier = Modifier.height(18.dp))
-                                Surface(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(46.dp)
-                                        .luobiPressFeedback { launchExternal() },
-                                    shape = RoundedCornerShape(13.dp),
-                                    color = LuoBiColors.AccentPine,
+                                        .padding(horizontal = 22.dp, vertical = 28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
+                                    Text(
+                                        text = "旧版 Word（.doc）格式",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = LuoBiColors.InkPrimary,
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "文件已安全存入本地资料库，因 .doc 为二进制旧格式暂不做内置正文提取，点击下方按钮即可直接唤起 WPS 或 Word 完整阅览。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = LuoBiColors.InkSecondary,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(modifier = Modifier.height(18.dp))
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(46.dp)
+                                            .luobiPressFeedback { launchExternal() },
+                                        shape = RoundedCornerShape(13.dp),
+                                        color = LuoBiColors.AccentPine,
                                     ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Outlined.OpenInNew,
-                                            contentDescription = null,
-                                            tint = LuoBiColors.CardIvory,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "用外部软件打开",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = LuoBiColors.CardIvory,
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxSize(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.OpenInNew,
+                                                contentDescription = null,
+                                                tint = LuoBiColors.CardIvory,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "用外部软件打开",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = LuoBiColors.CardIvory,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -303,34 +310,36 @@ fun WordPreviewScreen(
                     }
 
                     previewResult?.errorMessage != null -> {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = LuoBiColors.CardIvory,
-                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                        item(key = "word_error", contentType = "state") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                color = LuoBiColors.CardIvory,
+                                border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
                             ) {
-                                Text(
-                                    text = previewResult!!.errorMessage!!,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = LuoBiColors.InkSecondary,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(modifier = Modifier.height(14.dp))
-                                Surface(
-                                    modifier = Modifier.luobiPressFeedback { launchExternal() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = LuoBiColors.AccentPine,
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Text(
-                                        text = "用外部软件打开",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = LuoBiColors.CardIvory,
-                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                        text = previewResult!!.errorMessage!!,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = LuoBiColors.InkSecondary,
+                                        textAlign = TextAlign.Center,
                                     )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Surface(
+                                        modifier = Modifier.luobiPressFeedback { launchExternal() },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = LuoBiColors.AccentPine,
+                                    ) {
+                                        Text(
+                                            text = "用外部软件打开",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = LuoBiColors.CardIvory,
+                                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -338,129 +347,158 @@ fun WordPreviewScreen(
 
                     else -> {
                         val paras = previewResult?.paragraphs.orEmpty()
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = LuoBiColors.CardIvory,
-                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = "纯本地提取正文 · ${previewResult?.charCount ?: 0} 字",
-                                        style = MaterialTheme.typography.labelSmall.tabular(),
-                                        color = LuoBiColors.AccentPine,
-                                    )
-                                    if (paras.isNotEmpty()) {
-                                        Surface(
-                                            modifier = Modifier.luobiPressFeedback {
-                                                haptic.confirm()
-                                                val full = paras.joinToString("\n\n") { it.text }
-                                                ClipboardHelper.copyText(context, item.title, full, isSensitive = false)
-                                                scope.launch { snackbarHostState.showSnackbar("已复制提取正文") }
-                                            },
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = LuoBiColors.SecondaryFill,
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
+                        item(key = "word_body_header", contentType = "body_header") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = if (paras.isEmpty()) RoundedCornerShape(18.dp) else RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                                color = LuoBiColors.CardIvory,
+                                border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "纯本地提取正文 · ${previewResult?.charCount ?: 0} 字",
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = LuoBiColors.AccentPine,
+                                        )
+                                        if (paras.isNotEmpty()) {
+                                            Surface(
+                                                modifier = Modifier.luobiPressFeedback {
+                                                    haptic.confirm()
+                                                    val full = paras.joinToString("\n\n") { it.text }
+                                                    ClipboardHelper.copyText(context, item.title, full, isSensitive = false)
+                                                    scope.launch { snackbarHostState.showSnackbar("已复制提取正文") }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = LuoBiColors.SecondaryFill,
                                             ) {
-                                                Icon(
-                                                    Icons.Outlined.ContentCopy,
-                                                    contentDescription = null,
-                                                    tint = LuoBiColors.InkSecondary,
-                                                    modifier = Modifier.size(13.dp),
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(
-                                                    text = "复制正文",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = LuoBiColors.InkSecondary,
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.ContentCopy,
+                                                        contentDescription = null,
+                                                        tint = LuoBiColors.InkSecondary,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "复制正文",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = LuoBiColors.InkSecondary,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
+                                    if (paras.isEmpty()) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.6f))
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Text(
+                                            text = "未提取到纯文字段落（文档可能以图片或表格为主），请用外部软件打开查看。",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = LuoBiColors.InkMuted,
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.6f))
-                                Spacer(modifier = Modifier.height(12.dp))
+                            }
+                        }
 
-                                if (paras.isEmpty()) {
-                                    Text(
-                                        text = "未提取到纯文字段落（文档可能以图片或表格为主），请用外部软件打开查看。",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = LuoBiColors.InkMuted,
-                                    )
-                                } else {
+                        if (paras.isNotEmpty()) {
+                            itemsIndexed(
+                                items = paras,
+                                key = { idx, _ -> "para_$idx" },
+                                contentType = { _, para -> if (para.isHeading) "heading" else "paragraph" },
+                            ) { idx, para ->
+                                val isLast = idx == paras.lastIndex && previewResult?.isTruncated != true
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = if (isLast) RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp) else RoundedCornerShape(0.dp),
+                                    color = LuoBiColors.CardIvory,
+                                    border = BorderStroke(0.5.dp, LuoBiColors.DividerStroke.copy(alpha = 0.45f)),
+                                ) {
                                     SelectionContainer {
-                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            paras.forEach { para ->
-                                                Text(
-                                                    text = para.text,
-                                                    style = if (para.isHeading) {
-                                                        MaterialTheme.typography.titleMedium.copy(
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            lineHeight = 25.sp,
-                                                        )
-                                                    } else {
-                                                        MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp)
-                                                    },
-                                                    color = if (para.isHeading) LuoBiColors.AccentPine else LuoBiColors.InkPrimary,
+                                        Text(
+                                            text = para.text,
+                                            style = if (para.isHeading) {
+                                                MaterialTheme.typography.titleMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    lineHeight = 25.sp,
                                                 )
-                                            }
-                                        }
+                                            } else {
+                                                MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp)
+                                            },
+                                            color = if (para.isHeading) LuoBiColors.AccentPine else LuoBiColors.InkPrimary,
+                                            modifier = Modifier.padding(
+                                                start = 18.dp,
+                                                end = 18.dp,
+                                                top = if (idx == 0) 12.dp else 5.dp,
+                                                bottom = if (isLast) 18.dp else 5.dp,
+                                            ),
+                                        )
                                     }
                                 }
-                                if (previewResult?.isTruncated == true) {
-                                    Spacer(modifier = Modifier.height(12.dp))
+                            }
+                        }
+
+                        if (previewResult?.isTruncated == true) {
+                            item(key = "word_truncated", contentType = "footer") {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp),
+                                    color = LuoBiColors.CardIvory,
+                                    border = BorderStroke(0.5.dp, LuoBiColors.DividerStroke.copy(alpha = 0.6f)),
+                                ) {
                                     Text(
                                         text = "文档较长，已截断轻量预览；请用外部软件打开查看全文。",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = LuoBiColors.InkMuted,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                                     )
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-                        // 底部醒目一键外部打开按钮
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .luobiPressFeedback { launchExternal() },
-                            shape = RoundedCornerShape(14.dp),
-                            color = LuoBiColors.AccentPineSoft,
-                            border = BorderStroke(1.dp, LuoBiColors.AccentPine.copy(alpha = 0.45f)),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
+                        item(key = "word_open_external", contentType = "action") {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .luobiPressFeedback { launchExternal() },
+                                shape = RoundedCornerShape(14.dp),
+                                color = LuoBiColors.AccentPineSoft,
+                                border = BorderStroke(1.dp, LuoBiColors.AccentPine.copy(alpha = 0.45f)),
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                    contentDescription = null,
-                                    tint = LuoBiColors.AccentPine,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "用外部软件打开（WPS / Word）",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = LuoBiColors.AccentPine,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                        contentDescription = null,
+                                        tint = LuoBiColors.AccentPine,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "用外部软件打开（WPS / Word）",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = LuoBiColors.AccentPine,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(24.dp))
             }
         }
 

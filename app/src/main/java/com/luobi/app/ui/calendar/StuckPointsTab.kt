@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,6 +32,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -124,10 +127,15 @@ fun StuckPointsTab(
         allPhotos.filter { it.stuckPointId != null }.groupBy { it.stuckPointId!! }
     }
 
-    fun combinedPhotosFor(item: StuckPointEntity): List<String> {
-        val fromTodo = item.sourceTodoId?.let { photosByTodoId[it] }.orEmpty().map { it.relativePath }
-        val fromSelf = photosByStuckId[item.id].orEmpty().map { it.relativePath }
-        return (fromTodo + fromSelf).distinct()
+    // 预构建卡点 -> 合并去重照片列表 Map，消除滚动/重组期每卡重复 2 次拼接去重
+    val combinedPhotosByStuckId = remember(allStuckPoints, photosByTodoId, photosByStuckId) {
+        buildMap(allStuckPoints.size) {
+            for (item in allStuckPoints) {
+                val fromTodo = item.sourceTodoId?.let { photosByTodoId[it] }.orEmpty().map { it.relativePath }
+                val fromSelf = photosByStuckId[item.id].orEmpty().map { it.relativePath }
+                put(item.id, (fromTodo + fromSelf).distinct())
+            }
+        }
     }
 
     val filterSubjects = remember(activeSubjects, allStuckPoints, allSubjectsMap) {
@@ -144,205 +152,219 @@ fun StuckPointsTab(
     val unresolvedList = remember(filtered) { filtered.filter { !it.isResolved } }
     val resolvedList = remember(filtered) { filtered.filter { it.isResolved } }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 30.dp),
     ) {
-        // 顶部科目筛选 + 新建卡点按钮
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "待解卡点 · ${unresolvedList.size}",
-                style = MaterialTheme.typography.titleMedium.tabular(),
-                color = LuoBiColors.InkPrimary,
-            )
-            Surface(
-                modifier = Modifier.luobiPressFeedback { editingTarget = true to null },
-                shape = RoundedCornerShape(999.dp),
-                color = LuoBiColors.StampVermilionSoft,
-                border = BorderStroke(1.dp, LuoBiColors.StampVermilion.copy(alpha = 0.35f)),
+        item(key = "stuck_top_header", contentType = "header") {
+            // 顶部科目筛选 + 新建卡点按钮
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Text(
+                    text = "待解卡点 · ${unresolvedList.size}",
+                    style = MaterialTheme.typography.titleMedium.tabular(),
+                    color = LuoBiColors.InkPrimary,
+                )
+                Surface(
+                    modifier = Modifier.luobiPressFeedback { editingTarget = true to null },
+                    shape = RoundedCornerShape(999.dp),
+                    color = LuoBiColors.StampVermilionSoft,
+                    border = BorderStroke(1.dp, LuoBiColors.StampVermilion.copy(alpha = 0.35f)),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = null,
-                        tint = LuoBiColors.StampVermilion,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                        text = "记卡点",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LuoBiColors.StampVermilion,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
-
-        if (filterSubjects.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                item(key = "all") {
-                    val active = selectedSubjectFilter == null
-                    Surface(
-                        modifier = Modifier.luobiPressFeedback {
-                            haptic.confirm()
-                            selectedSubjectFilter = null
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (active) LuoBiColors.AccentPineSoft else LuoBiColors.CardIvory,
-                        border = BorderStroke(
-                            1.dp,
-                            if (active) LuoBiColors.AccentPine.copy(alpha = 0.5f) else LuoBiColors.DividerStroke,
-                        ),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = LuoBiColors.StampVermilion,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = "全部科目",
+                            text = "记卡点",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (active) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            color = LuoBiColors.StampVermilion,
+                            fontWeight = FontWeight.Medium,
                         )
                     }
                 }
-                items(filterSubjects, key = { it.id }) { subject ->
-                    val active = selectedSubjectFilter == subject.id
-                    val opt = subjectColorOptionOf(subject.colorId)
-                    Surface(
-                        modifier = Modifier.luobiPressFeedback {
-                            haptic.confirm()
-                            selectedSubjectFilter = if (active) null else subject.id
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (active) LuoBiColors.AccentPineSoft else LuoBiColors.CardIvory,
-                        border = BorderStroke(
-                            1.dp,
-                            if (active) LuoBiColors.AccentPine.copy(alpha = 0.5f) else LuoBiColors.DividerStroke,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+            }
+
+            if (filterSubjects.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    item(key = "all") {
+                        val active = selectedSubjectFilter == null
+                        Surface(
+                            modifier = Modifier.luobiPressFeedback {
+                                haptic.confirm()
+                                selectedSubjectFilter = null
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) LuoBiColors.AccentPineSoft else LuoBiColors.CardIvory,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) LuoBiColors.AccentPine.copy(alpha = 0.5f) else LuoBiColors.DividerStroke,
+                            ),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(opt.color),
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = subject.name,
+                                text = "全部科目",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
-                                maxLines = 1,
-                                softWrap = false,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                             )
                         }
                     }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-            if (allStuckPoints.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = LuoBiColors.CardIvory,
-                    border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 22.dp, vertical = 22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        LuoBiEmptyIllustration(
-                            kind = EmptyIllustrationKind.BLOCKER_LIGHT,
-                            modifier = Modifier.size(76.dp),
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "卡点池干干净净",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = LuoBiColors.InkPrimary,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "把错题难点与易混概念收拢到这里，\n逐一攻克并沉淀成自己的解法心得。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LuoBiColors.InkSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
+                    items(filterSubjects, key = { it.id }) { subject ->
+                        val active = selectedSubjectFilter == subject.id
+                        val opt = subjectColorOptionOf(subject.colorId)
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .luobiPressFeedback { editingTarget = true to null },
-                            shape = RoundedCornerShape(13.dp),
-                            color = LuoBiColors.AccentPine,
+                            modifier = Modifier.luobiPressFeedback {
+                                haptic.confirm()
+                                selectedSubjectFilter = if (active) null else subject.id
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) LuoBiColors.AccentPineSoft else LuoBiColors.CardIvory,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) LuoBiColors.AccentPine.copy(alpha = 0.5f) else LuoBiColors.DividerStroke,
+                            ),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(opt.color),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "记下第一个待解卡点",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = LuoBiColors.CardIvory,
+                                    text = subject.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
                     }
                 }
-            } else {
-                if (unresolvedList.isEmpty()) {
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        if (allStuckPoints.isEmpty()) {
+            item(key = "stuck_empty_all", contentType = "empty") {
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = LuoBiColors.CardIvory,
                         border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 20.dp),
+                                .padding(horizontal = 22.dp, vertical = 22.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text(
-                                text = "当前筛选下的待解卡点已全部清零",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = LuoBiColors.AccentPine,
+                            LuoBiEmptyIllustration(
+                                kind = EmptyIllustrationKind.BLOCKER_LIGHT,
+                                modifier = Modifier.size(76.dp),
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "可在下方折叠栏回看已解决卡点与历史解法心得。",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "卡点池干干净净",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = LuoBiColors.InkPrimary,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "把错题难点与易混概念收拢到这里，\n逐一攻克并沉淀成自己的解法心得。",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = LuoBiColors.InkSecondary,
+                                textAlign = TextAlign.Center,
                             )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .luobiPressFeedback { editingTarget = true to null },
+                                shape = RoundedCornerShape(13.dp),
+                                color = LuoBiColors.AccentPine,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "记下第一个待解卡点",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = LuoBiColors.CardIvory,
+                                    )
+                                }
+                            }
                         }
                     }
-                } else {
-                    unresolvedList.forEach { item ->
+                }
+            }
+        } else {
+            if (unresolvedList.isEmpty()) {
+                item(key = "stuck_empty_unresolved", contentType = "empty") {
+                    Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = LuoBiColors.CardIvory,
+                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = "当前筛选下的待解卡点已全部清零",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = LuoBiColors.AccentPine,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "可在下方折叠栏回看已解决卡点与历史解法心得。",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LuoBiColors.InkSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(
+                    items = unresolvedList,
+                    key = { "unresolved_${it.id}" },
+                    contentType = { "stuck_card" },
+                ) { item ->
+                    val photos = combinedPhotosByStuckId[item.id].orEmpty()
+                    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                         StuckPointCard(
                             item = item,
                             subject = item.subjectId?.let { allSubjectsMap[it] },
-                            photoPaths = combinedPhotosFor(item),
+                            photoPaths = photos,
                             onOpenDetail = { editingTarget = true to item },
                             onJumpToDate = { d ->
                                 haptic.confirm()
@@ -353,95 +375,101 @@ fun StuckPointsTab(
                                 onResolveWithUndo(item)
                             },
                             onClickPhoto = { idx ->
-                                onOpenPhotoViewer(combinedPhotosFor(item), idx, null)
+                                onOpenPhotoViewer(photos, idx, null)
                             },
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                     }
                 }
+            }
 
-                // 已解决折叠栏（保留历史记录不丢失）
-                if (resolvedList.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .luobiPressFeedback { resolvedExpanded = !resolvedExpanded },
-                        shape = RoundedCornerShape(16.dp),
-                        color = LuoBiColors.SecondaryFill.copy(alpha = 0.72f),
-                        border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                    ) {
-                        Row(
+            // 已解决折叠栏（保留历史记录不丢失）
+            if (resolvedList.isNotEmpty()) {
+                item(key = "resolved_toggle", contentType = "resolved_header") {
+                    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .luobiPressFeedback { resolvedExpanded = !resolvedExpanded },
+                            shape = RoundedCornerShape(16.dp),
+                            color = LuoBiColors.SecondaryFill.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
                         ) {
-                            Column {
-                                Text(
-                                    text = "已解决卡点 (${resolvedList.size})",
-                                    style = MaterialTheme.typography.titleMedium.tabular(),
-                                    color = LuoBiColors.InkSecondary,
-                                )
-                                Text(
-                                    text = "完整保留解法心得与错题图，随时可回看复盘",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LuoBiColors.InkMuted,
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "已解决卡点 (${resolvedList.size})",
+                                        style = MaterialTheme.typography.titleMedium.tabular(),
+                                        color = LuoBiColors.InkSecondary,
+                                    )
+                                    Text(
+                                        text = "完整保留解法心得与错题图，随时可回看复盘",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LuoBiColors.InkMuted,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (resolvedExpanded) {
+                                        Icons.Outlined.ExpandLess
+                                    } else {
+                                        Icons.Outlined.ExpandMore
+                                    },
+                                    contentDescription = if (resolvedExpanded) "收起" else "展开",
+                                    tint = LuoBiColors.InkSecondary,
                                 )
                             }
-                            Icon(
-                                imageVector = if (resolvedExpanded) {
-                                    Icons.Outlined.ExpandLess
-                                } else {
-                                    Icons.Outlined.ExpandMore
-                                },
-                                contentDescription = if (resolvedExpanded) "收起" else "展开",
-                                tint = LuoBiColors.InkSecondary,
-                            )
+                        }
+                        if (resolvedExpanded) {
+                            Spacer(modifier = Modifier.height(10.dp))
                         }
                     }
+                }
 
-                    AnimatedVisibility(
-                        visible = resolvedExpanded,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        Column(modifier = Modifier.padding(top = 10.dp)) {
-                            resolvedList.forEach { item ->
-                                StuckPointCard(
-                                    item = item,
-                                    subject = item.subjectId?.let { allSubjectsMap[it] },
-                                    photoPaths = combinedPhotosFor(item),
-                                    onOpenDetail = { editingTarget = true to item },
-                                    onJumpToDate = { d ->
-                                        haptic.confirm()
-                                        onJumpToSourceDate(d)
-                                    },
-                                    onPrimaryAction = {
-                                        haptic.confirm()
-                                        onReopenStuckPoint(item)
-                                    },
-                                    onClickPhoto = { idx ->
-                                        onOpenPhotoViewer(combinedPhotosFor(item), idx, null)
-                                    },
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                            }
+                if (resolvedExpanded) {
+                    items(
+                        items = resolvedList,
+                        key = { "resolved_${it.id}" },
+                        contentType = { "stuck_card" },
+                    ) { item ->
+                        val photos = combinedPhotosByStuckId[item.id].orEmpty()
+                        Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                            StuckPointCard(
+                                item = item,
+                                subject = item.subjectId?.let { allSubjectsMap[it] },
+                                photoPaths = photos,
+                                onOpenDetail = { editingTarget = true to item },
+                                onJumpToDate = { d ->
+                                    haptic.confirm()
+                                    onJumpToSourceDate(d)
+                                },
+                                onPrimaryAction = {
+                                    haptic.confirm()
+                                    onReopenStuckPoint(item)
+                                },
+                                onClickPhoto = { idx ->
+                                    onOpenPhotoViewer(photos, idx, null)
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
                         }
                     }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(30.dp))
     }
 
     if (editingTarget.first) {
         val target = editingTarget.second
         StuckPointEditorBottomSheet(
             editingItem = target,
-            initialPhotoPaths = target?.let { combinedPhotosFor(it) } ?: emptyList(),
+            initialPhotoPaths = target?.let { combinedPhotosByStuckId[it.id].orEmpty() } ?: emptyList(),
             activeSubjects = activeSubjects,
             hapticsEnabled = hapticsEnabled,
             onDismiss = { editingTarget = false to null },
@@ -685,7 +713,11 @@ private fun StuckPointEditorBottomSheet(
 
     fun dismissAndCleanDraft() {
         val uncommitted = newlyAddedPhotos.filter { it !in initialPhotoPaths }
-        uncommitted.forEach { LocalPhotoManager.deleteFileQuietly(context, it) }
+        if (uncommitted.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                uncommitted.forEach { LocalPhotoManager.deleteFileQuietly(context, it) }
+            }
+        }
         onDismiss()
     }
 
@@ -695,7 +727,9 @@ private fun StuckPointEditorBottomSheet(
             removedInitialPhotos = (removedInitialPhotos + path).distinct()
         } else {
             newlyAddedPhotos = newlyAddedPhotos.filterNot { it == path }
-            LocalPhotoManager.deleteFileQuietly(context, path)
+            scope.launch(Dispatchers.IO) {
+                LocalPhotoManager.deleteFileQuietly(context, path)
+            }
         }
     }
 
@@ -973,7 +1007,11 @@ private fun StuckPointEditorBottomSheet(
                     onClick = {
                         showDeleteConfirm = false
                         val uncommitted = newlyAddedPhotos.filter { it !in initialPhotoPaths }
-                        uncommitted.forEach { LocalPhotoManager.deleteFileQuietly(context, it) }
+                        if (uncommitted.isNotEmpty()) {
+                            scope.launch(Dispatchers.IO) {
+                                uncommitted.forEach { LocalPhotoManager.deleteFileQuietly(context, it) }
+                            }
+                        }
                         onDelete()
                     },
                 ) {

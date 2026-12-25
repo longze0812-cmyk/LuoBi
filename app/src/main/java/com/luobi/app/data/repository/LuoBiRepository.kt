@@ -34,6 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.DayOfWeek
@@ -79,6 +81,7 @@ data class LocalStorageStats(
 data class DeletedTodoSnapshot(
     val todo: TodoEntity,
     val photos: List<PhotoAttachmentEntity>,
+    val linkedStuckPointId: Long? = null,
 )
 
 data class DeletedStuckPointSnapshot(
@@ -97,6 +100,22 @@ class LuoBiRepository(
     private val calendarReviewDao = database.calendarReviewDao()
     private val resourceDao = database.resourceDao()
     private val dataStore = context.luobiDataStore
+    private val vaultChangeMutex = Mutex()
+
+    // 固化全库观察 Flow 引用，避免 Compose 重组时每次调用生成新 Flow 触发 Room 取消/重订阅与全表重查风暴
+    private val allGroupsFlow: Flow<List<SubjectGroupEntity>> by lazy { subjectDao.observeAllGroups() }
+    private val allSubjectsFlow: Flow<List<SubjectEntity>> by lazy { subjectDao.observeAllSubjects() }
+    private val activeSubjectsFlow: Flow<List<SubjectEntity>> by lazy { subjectDao.observeActiveSubjects() }
+    private val allSessionsFlow: Flow<List<StudySessionEntity>> by lazy { sessionDao.observeAllSessions() }
+    private val primaryGoalFlow: Flow<GoalEntity?> by lazy { todayDao.observePrimaryGoal() }
+    private val allTodosFlow: Flow<List<TodoEntity>> by lazy { calendarReviewDao.observeAllTodos() }
+    private val allPhotosFlow: Flow<List<PhotoAttachmentEntity>> by lazy { calendarReviewDao.observeAllPhotos() }
+    private val allDailyReviewsFlow: Flow<List<DailyReviewEntity>> by lazy { calendarReviewDao.observeAllDailyReviews() }
+    private val allNotesFlow: Flow<List<DailyNoteEntity>> by lazy { calendarReviewDao.observeAllNotes() }
+    private val allStuckPointsFlow: Flow<List<StuckPointEntity>> by lazy { calendarReviewDao.observeAllStuckPoints() }
+    private val allWeeklyReviewsFlow: Flow<List<WeeklyReviewEntity>> by lazy { calendarReviewDao.observeAllWeeklyReviews() }
+    private val allResourceFoldersFlow: Flow<List<ResourceFolderEntity>> by lazy { resourceDao.observeAllFolders() }
+    private val allResourceItemsFlow: Flow<List<ResourceItemEntity>> by lazy { resourceDao.observeAllItems() }
 
     val preferencesFlow: Flow<AppPreferencesState> = dataStore.data.map { prefs ->
         val salt = prefs[LuoBiPrefKeys.VAULT_SALT_B64].orEmpty()
@@ -126,26 +145,26 @@ class LuoBiRepository(
         )
     }
 
-    fun observeAllGroups(): Flow<List<SubjectGroupEntity>> = subjectDao.observeAllGroups()
-    fun observeAllSubjects(): Flow<List<SubjectEntity>> = subjectDao.observeAllSubjects()
-    fun observeActiveSubjects(): Flow<List<SubjectEntity>> = subjectDao.observeActiveSubjects()
+    fun observeAllGroups(): Flow<List<SubjectGroupEntity>> = allGroupsFlow
+    fun observeAllSubjects(): Flow<List<SubjectEntity>> = allSubjectsFlow
+    fun observeActiveSubjects(): Flow<List<SubjectEntity>> = activeSubjectsFlow
 
-    fun observeAllSessions(): Flow<List<StudySessionEntity>> = sessionDao.observeAllSessions()
+    fun observeAllSessions(): Flow<List<StudySessionEntity>> = allSessionsFlow
     fun observeSessionsByDate(date: LocalDate): Flow<List<StudySessionEntity>> =
         sessionDao.observeSessionsByDate(date.toEpochDay())
 
-    fun observePrimaryGoal(): Flow<GoalEntity?> = todayDao.observePrimaryGoal()
+    fun observePrimaryGoal(): Flow<GoalEntity?> = primaryGoalFlow
     fun observeTodosByDate(date: LocalDate): Flow<List<TodoEntity>> =
         todayDao.observeTodosByDate(date.toEpochDay())
 
-    fun observeAllTodos(): Flow<List<TodoEntity>> = calendarReviewDao.observeAllTodos()
-    fun observeAllPhotos(): Flow<List<PhotoAttachmentEntity>> = calendarReviewDao.observeAllPhotos()
-    fun observeAllDailyReviews(): Flow<List<DailyReviewEntity>> = calendarReviewDao.observeAllDailyReviews()
-    fun observeAllNotes(): Flow<List<DailyNoteEntity>> = calendarReviewDao.observeAllNotes()
-    fun observeAllStuckPoints(): Flow<List<StuckPointEntity>> = calendarReviewDao.observeAllStuckPoints()
-    fun observeAllWeeklyReviews(): Flow<List<WeeklyReviewEntity>> = calendarReviewDao.observeAllWeeklyReviews()
-    fun observeAllResourceFolders(): Flow<List<ResourceFolderEntity>> = resourceDao.observeAllFolders()
-    fun observeAllResourceItems(): Flow<List<ResourceItemEntity>> = resourceDao.observeAllItems()
+    fun observeAllTodos(): Flow<List<TodoEntity>> = allTodosFlow
+    fun observeAllPhotos(): Flow<List<PhotoAttachmentEntity>> = allPhotosFlow
+    fun observeAllDailyReviews(): Flow<List<DailyReviewEntity>> = allDailyReviewsFlow
+    fun observeAllNotes(): Flow<List<DailyNoteEntity>> = allNotesFlow
+    fun observeAllStuckPoints(): Flow<List<StuckPointEntity>> = allStuckPointsFlow
+    fun observeAllWeeklyReviews(): Flow<List<WeeklyReviewEntity>> = allWeeklyReviewsFlow
+    fun observeAllResourceFolders(): Flow<List<ResourceFolderEntity>> = allResourceFoldersFlow
+    fun observeAllResourceItems(): Flow<List<ResourceItemEntity>> = allResourceItemsFlow
 
     fun observeReviewByDate(date: LocalDate): Flow<DailyReviewEntity?> =
         todayDao.observeReviewByDate(date.toEpochDay())
@@ -228,8 +247,6 @@ class LuoBiRepository(
             prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] = verifier
             prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
             prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
-            prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
-            prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = 1
         }
         return true
     }
@@ -270,81 +287,95 @@ class LuoBiRepository(
     }
 
     /**
-     * 验旧改主口令并对全部已加密私密条目进行单事务全量重加密。
+     * 验旧改主口令并对全部已加密私密条目进行单事务全量重加密（加互斥锁防并发漏加密，DataStore 写入异常时自动回滚密文）。
      */
     suspend fun changeVaultPassphrase(
         oldPassphrase: String,
         newPassphrase: String,
-    ): Result<Int> = withContext(Dispatchers.Default) {
-        if (newPassphrase.length < 6) {
-            return@withContext Result.failure(IllegalArgumentException("新主口令长度至少 6 位"))
-        }
-        val prefs = preferencesFlow.first()
-        if (!prefs.hasVaultPassphrase) {
-            return@withContext Result.failure(IllegalStateException("尚未设置私密主口令"))
-        }
+    ): Result<Int> = vaultChangeMutex.withLock {
+        withContext(Dispatchers.Default) {
+            if (newPassphrase.length < 6) {
+                return@withContext Result.failure(IllegalArgumentException("新主口令长度至少 6 位"))
+            }
+            val prefs = preferencesFlow.first()
+            if (!prefs.hasVaultPassphrase) {
+                return@withContext Result.failure(IllegalStateException("尚未设置私密主口令"))
+            }
 
-        val oldChars = oldPassphrase.toCharArray()
-        val oldKey = try {
-            VaultCrypto.deriveMasterKey(oldChars, prefs.vaultSaltB64)
-        } finally {
-            oldChars.fill('\u0000')
-        }
-        if (!VaultCrypto.verifyMasterKey(oldKey, prefs.vaultVerifierB64)) {
-            VaultCrypto.wipeBytes(oldKey)
-            return@withContext Result.failure(IllegalArgumentException("旧主口令不正确"))
-        }
+            val oldChars = oldPassphrase.toCharArray()
+            val oldKey = try {
+                VaultCrypto.deriveMasterKey(oldChars, prefs.vaultSaltB64)
+            } finally {
+                oldChars.fill('\u0000')
+            }
+            if (!VaultCrypto.verifyMasterKey(oldKey, prefs.vaultVerifierB64)) {
+                VaultCrypto.wipeBytes(oldKey)
+                return@withContext Result.failure(IllegalArgumentException("旧主口令不正确"))
+            }
 
-        val newSalt = VaultCrypto.generateSaltBase64()
-        val newChars = newPassphrase.toCharArray()
-        val newKey = try {
-            VaultCrypto.deriveMasterKey(newChars, newSalt)
-        } finally {
-            newChars.fill('\u0000')
-        }
-        val newVerifier = VaultCrypto.createVerifier(newKey)
+            val newSalt = VaultCrypto.generateSaltBase64()
+            val newChars = newPassphrase.toCharArray()
+            val newKey = try {
+                VaultCrypto.deriveMasterKey(newChars, newSalt)
+            } finally {
+                newChars.fill('\u0000')
+            }
+            val newVerifier = VaultCrypto.createVerifier(newKey)
 
-        try {
-            val lockedItems = resourceDao.getAllLockedItemsOnce()
-            val reencrypted = lockedItems.map { item ->
-                val plain = if (VaultCrypto.isEncryptedPayload(item.content)) {
-                    VaultCrypto.decryptString(item.content, oldKey)
-                        ?: throw IllegalStateException("重加密时解密条目失败")
+            var originalLockedItems: List<ResourceItemEntity> = emptyList()
+            var dbCommitted = false
+            try {
+                var updatedCount = 0
+                database.withTransaction {
+                    val lockedItems = resourceDao.getAllLockedItemsOnce()
+                    originalLockedItems = lockedItems
+                    val reencrypted = lockedItems.map { item ->
+                        val plain = if (VaultCrypto.isEncryptedPayload(item.content)) {
+                            VaultCrypto.decryptString(item.content, oldKey)
+                                ?: throw IllegalStateException("重加密时解密条目失败")
+                        } else {
+                            item.content
+                        }
+                        val newCipher = VaultCrypto.encryptString(plain, newKey)
+                        item.copy(content = newCipher, updatedAtMillis = System.currentTimeMillis())
+                    }
+                    if (reencrypted.isNotEmpty()) {
+                        resourceDao.updateItems(reencrypted)
+                    }
+                    updatedCount = reencrypted.size
+                }
+                dbCommitted = true
+
+                val rewrapped = if (prefs.vaultBiometricEnabled) {
+                    LocalBiometricKeyWrapper.wrapMasterKey(newKey)
                 } else {
-                    item.content
+                    null
                 }
-                val newCipher = VaultCrypto.encryptString(plain, newKey)
-                item.copy(content = newCipher, updatedAtMillis = System.currentTimeMillis())
-            }
-
-            database.withTransaction {
-                if (reencrypted.isNotEmpty()) {
-                    resourceDao.updateItems(reencrypted)
+                dataStore.edit { store ->
+                    store[LuoBiPrefKeys.VAULT_SALT_B64] = newSalt
+                    store[LuoBiPrefKeys.VAULT_VERIFIER_B64] = newVerifier
+                    if (prefs.vaultBiometricEnabled && rewrapped != null) {
+                        store[LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY] = rewrapped
+                    } else if (prefs.vaultBiometricEnabled) {
+                        store[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
+                        store.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+                    }
                 }
-            }
-
-            vaultManager.replaceUnlockedKey(newKey)
-            val rewrapped = if (prefs.vaultBiometricEnabled) {
-                vaultManager.wrapCurrentMasterKeyForBiometric()
-            } else {
-                null
-            }
-            dataStore.edit { store ->
-                store[LuoBiPrefKeys.VAULT_SALT_B64] = newSalt
-                store[LuoBiPrefKeys.VAULT_VERIFIER_B64] = newVerifier
-                if (prefs.vaultBiometricEnabled && rewrapped != null) {
-                    store[LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY] = rewrapped
-                } else if (prefs.vaultBiometricEnabled) {
-                    store[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
-                    store.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+                vaultManager.replaceUnlockedKey(newKey)
+                Result.success(updatedCount)
+            } catch (e: Exception) {
+                if (dbCommitted && originalLockedItems.isNotEmpty()) {
+                    runCatching {
+                        database.withTransaction {
+                            resourceDao.updateItems(originalLockedItems)
+                        }
+                    }
                 }
+                VaultCrypto.wipeBytes(newKey)
+                Result.failure(e)
+            } finally {
+                VaultCrypto.wipeBytes(oldKey)
             }
-            Result.success(reencrypted.size)
-        } catch (e: Exception) {
-            VaultCrypto.wipeBytes(newKey)
-            Result.failure(e)
-        } finally {
-            VaultCrypto.wipeBytes(oldKey)
         }
     }
 
@@ -586,12 +617,16 @@ class LuoBiRepository(
         if (item.localRelativePath.isNotBlank() &&
             resourceDao.countReferencesForResourcePath(item.localRelativePath) == 0
         ) {
-            LocalResourceManager.deleteFileQuietly(context, item.localRelativePath)
+            withContext(Dispatchers.IO) {
+                LocalResourceManager.deleteFileQuietly(context, item.localRelativePath)
+            }
         }
     }
 
-    fun discardImportedResourceFile(relativePath: String) {
-        LocalResourceManager.deleteFileQuietly(context, relativePath)
+    suspend fun discardImportedResourceFile(relativePath: String) {
+        withContext(Dispatchers.IO) {
+            LocalResourceManager.deleteFileQuietly(context, relativePath)
+        }
     }
 
     fun decryptResourceNote(item: ResourceItemEntity): String? {
@@ -621,7 +656,23 @@ class LuoBiRepository(
 
     suspend fun cleanCacheAndOrphans(): Long = withContext(Dispatchers.IO) {
         var freed = 0L
+        // 通过 Coil 官方接口安全清理图片磁盘缓存，避免直接 deleteRecursively 破坏活跃日志
+        val imageCacheDir = File(context.cacheDir, "image_cache")
+        val beforeImageCache = dirSizeBytes(imageCacheDir)
+        runCatching {
+            coil.Coil.imageLoader(context).diskCache?.clear()
+        }
+        val afterImageCache = dirSizeBytes(imageCacheDir)
+        freed += (beforeImageCache - afterImageCache).coerceAtLeast(0L)
+
+        val now = System.currentTimeMillis()
         context.cacheDir.listFiles()?.forEach { child ->
+            if (child.name == "image_cache") return@forEach
+            // 保护近 5 分钟内可能正在使用中的临时导出/恢复/拍照缓存
+            val recentlyTouched = (now - child.lastModified()) < 5 * 60_000L
+            if (recentlyTouched && (child.name == "camera_tmp" || child.name.startsWith("luobi_") || child.name.startsWith("restore_staging_"))) {
+                return@forEach
+            }
             val size = if (child.isDirectory) dirSizeBytes(child) else child.length()
             if (child.deleteRecursively()) freed += size
         }
@@ -737,7 +788,17 @@ class LuoBiRepository(
         sessionDao.countSessionsForSubject(subjectId)
 
     suspend fun deleteSubject(subjectId: Long) {
-        subjectDao.deleteSubjectById(subjectId)
+        database.withTransaction {
+            calendarReviewDao.clearSubjectFromTodos(subjectId)
+            calendarReviewDao.clearSubjectFromStuckPoints(subjectId)
+            resourceDao.clearSubjectFromResources(subjectId)
+            subjectDao.deleteSubjectById(subjectId)
+        }
+        dataStore.edit { prefs ->
+            if (prefs[LuoBiPrefKeys.SELECTED_SUBJECT_ID] == subjectId) {
+                prefs.remove(LuoBiPrefKeys.SELECTED_SUBJECT_ID)
+            }
+        }
     }
 
     suspend fun moveSubjectOrder(subjectsInGroup: List<SubjectEntity>, fromIndex: Int, toIndex: Int) {
@@ -1171,9 +1232,17 @@ class LuoBiRepository(
         return database.withTransaction {
             val todo = calendarReviewDao.getTodoById(todoId) ?: return@withTransaction null
             val photos = calendarReviewDao.getPhotosForTodo(todoId)
+            val linkedStuck = calendarReviewDao.getStuckPointBySourceTodoId(todoId)
+            if (linkedStuck != null) {
+                calendarReviewDao.clearSourceTodoFromStuckPoints(todoId)
+            }
             calendarReviewDao.deletePhotosForTodo(todoId)
             todayDao.deleteTodoById(todoId)
-            DeletedTodoSnapshot(todo = todo, photos = photos)
+            DeletedTodoSnapshot(
+                todo = todo,
+                photos = photos,
+                linkedStuckPointId = linkedStuck?.id,
+            )
         }
     }
 
@@ -1188,6 +1257,9 @@ class LuoBiRepository(
                     snapshot.photos.map { it.copy(id = 0, todoId = restoredId) },
                 )
             }
+            if (snapshot.linkedStuckPointId != null) {
+                calendarReviewDao.setSourceTodoForStuckPoint(snapshot.linkedStuckPointId, restoredId)
+            }
         }
     }
 
@@ -1197,10 +1269,16 @@ class LuoBiRepository(
     }
 
     suspend fun finalizeDeletedPhotoFiles(relativePaths: List<String>) {
+        if (relativePaths.isEmpty()) return
         val activeGoalBg = preferencesFlow.first().goalBgPhotoPath
-        relativePaths.distinct().forEach { path ->
-            if (path != activeGoalBg && calendarReviewDao.countReferencesForPath(path) == 0) {
-                LocalPhotoManager.deleteFileQuietly(context, path)
+        val toDelete = relativePaths.distinct().filter { path ->
+            path.isNotBlank() && path != activeGoalBg && calendarReviewDao.countReferencesForPath(path) == 0
+        }
+        if (toDelete.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                toDelete.forEach { path ->
+                    LocalPhotoManager.deleteFileQuietly(context, path)
+                }
             }
         }
     }
@@ -1467,13 +1545,27 @@ class LuoBiRepository(
         fun millisAt(date: LocalDate, hour: Int, minute: Int): Long =
             date.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
 
-        // 清理旧照片与旧演示文档并离线生成
-        LocalPhotoManager.clearAllPhotoFiles(context)
-        LocalResourceManager.clearAllResourceFiles(context)
-        val mathDiagramPath = DemoPhotoGenerator.generateMathPolarDiagram(context)
-        val dsDiagramPath = DemoPhotoGenerator.generateBinaryTreeDiagram(context)
-        val demoPdf = DemoResourceGenerator.generateDemoMathPdf(context)
-        val demoDocx = DemoResourceGenerator.generateDemoWordDocx(context)
+        // 清理旧照片与旧演示文档并离线生成（全部放入 IO 线程避免阻塞主线程）
+        data class DemoAssets(
+            val mathDiagramPath: String,
+            val dsDiagramPath: String,
+            val demoPdf: ImportedResourceFile,
+            val demoDocx: ImportedResourceFile,
+        )
+        val demoAssets = withContext(Dispatchers.IO) {
+            LocalPhotoManager.clearAllPhotoFiles(context)
+            LocalResourceManager.clearAllResourceFiles(context)
+            DemoAssets(
+                mathDiagramPath = DemoPhotoGenerator.generateMathPolarDiagram(context),
+                dsDiagramPath = DemoPhotoGenerator.generateBinaryTreeDiagram(context),
+                demoPdf = DemoResourceGenerator.generateDemoMathPdf(context),
+                demoDocx = DemoResourceGenerator.generateDemoWordDocx(context),
+            )
+        }
+        val mathDiagramPath = demoAssets.mathDiagramPath
+        val dsDiagramPath = demoAssets.dsDiagramPath
+        val demoPdf = demoAssets.demoPdf
+        val demoDocx = demoAssets.demoDocx
 
         var firstSubjectId = 0L
 

@@ -25,6 +25,12 @@ interface CalendarReviewDao {
     )
     fun observeAllTodos(): Flow<List<TodoEntity>>
 
+    @Query("SELECT COUNT(*) FROM todos")
+    suspend fun countAllTodos(): Int
+
+    @Query("UPDATE todos SET subjectId = NULL WHERE subjectId = :subjectId")
+    suspend fun clearSubjectFromTodos(subjectId: Long)
+
     @Query("SELECT * FROM todos WHERE id = :id LIMIT 1")
     suspend fun getTodoById(id: Long): TodoEntity?
 
@@ -87,6 +93,9 @@ interface CalendarReviewDao {
     @Query("SELECT * FROM daily_reviews ORDER BY dateEpochDay DESC")
     fun observeAllDailyReviews(): Flow<List<DailyReviewEntity>>
 
+    @Query("SELECT COUNT(*) FROM daily_reviews")
+    suspend fun countAllDailyReviews(): Int
+
     @Query("SELECT * FROM daily_reviews WHERE dateEpochDay = :dateEpochDay LIMIT 1")
     suspend fun getDailyReviewByDate(dateEpochDay: Long): DailyReviewEntity?
 
@@ -102,6 +111,18 @@ interface CalendarReviewDao {
         """,
     )
     fun observeAllStuckPoints(): Flow<List<StuckPointEntity>>
+
+    @Query("SELECT COUNT(*) FROM stuck_points")
+    suspend fun countAllStuckPoints(): Int
+
+    @Query("UPDATE stuck_points SET subjectId = NULL WHERE subjectId = :subjectId")
+    suspend fun clearSubjectFromStuckPoints(subjectId: Long)
+
+    @Query("UPDATE stuck_points SET sourceTodoId = NULL WHERE sourceTodoId = :todoId")
+    suspend fun clearSourceTodoFromStuckPoints(todoId: Long)
+
+    @Query("UPDATE stuck_points SET sourceTodoId = :todoId WHERE id = :stuckPointId")
+    suspend fun setSourceTodoForStuckPoint(stuckPointId: Long, todoId: Long?)
 
     @Query("SELECT * FROM stuck_points WHERE id = :id LIMIT 1")
     suspend fun getStuckPointById(id: Long): StuckPointEntity?

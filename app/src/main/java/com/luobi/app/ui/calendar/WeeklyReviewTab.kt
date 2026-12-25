@@ -41,7 +41,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -187,6 +191,25 @@ fun WeeklyReviewTab(
             delay(700L)
             onSaveWeeklyReview(weekStart, highlights, blockersReflection, nextWeekAdjustment)
             isDirty = false
+        }
+    }
+
+    // 切后台或离开周复盘页面时立刻刷盘未落盘的 700ms 防抖草稿，防止丢字
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, weekStartEpoch) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE && isDirty) {
+                isDirty = false
+                onSaveWeeklyReview(weekStart, highlights, blockersReflection, nextWeekAdjustment)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (isDirty) {
+                isDirty = false
+                onSaveWeeklyReview(weekStart, highlights, blockersReflection, nextWeekAdjustment)
+            }
         }
     }
 

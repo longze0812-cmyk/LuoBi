@@ -70,7 +70,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -171,20 +175,22 @@ fun GoalManagementScreen(
         }
     }
 
-    var title by remember(primaryGoal?.id) { mutableStateOf(primaryGoal?.title ?: "") }
-    var targetDate by remember(primaryGoal?.id) { mutableStateOf(initialTargetDate) }
-    var daysInput by remember(primaryGoal?.id) {
+    var title by rememberSaveable(primaryGoal?.id) { mutableStateOf(primaryGoal?.title ?: "") }
+    var targetDateEpochDay by rememberSaveable(primaryGoal?.id) { mutableStateOf(initialTargetDate.toEpochDay()) }
+    val targetDate = LocalDate.ofEpochDay(targetDateEpochDay)
+    var daysInput by rememberSaveable(primaryGoal?.id) {
         mutableStateOf(
             ChronoUnit.DAYS.between(today, initialTargetDate).coerceAtLeast(0L).toString(),
         )
     }
-    var motto by remember(primaryGoal?.id, initialMotto) {
+    var motto by rememberSaveable(primaryGoal?.id, initialMotto) {
         mutableStateOf(initialMotto.ifBlank { "静水流深，一日一进" })
     }
-    var bgPhotoPath by remember(initialBgPhotoPath) { mutableStateOf(initialBgPhotoPath) }
-    var scrimLevel by remember(initialScrimLevel) { mutableIntStateOf(initialScrimLevel.coerceIn(0, 2)) }
-    var posterAspect by remember(initialPosterRatio) { mutableStateOf(GoalPosterAspect.fromId(initialPosterRatio)) }
-    var showSealWatermark by remember { mutableStateOf(true) }
+    var bgPhotoPath by rememberSaveable(initialBgPhotoPath) { mutableStateOf(initialBgPhotoPath) }
+    var scrimLevel by rememberSaveable(initialScrimLevel) { mutableIntStateOf(initialScrimLevel.coerceIn(0, 2)) }
+    var posterAspectId by rememberSaveable(initialPosterRatio) { mutableStateOf(GoalPosterAspect.fromId(initialPosterRatio).id) }
+    val posterAspect = GoalPosterAspect.fromId(posterAspectId)
+    var showSealWatermark by rememberSaveable { mutableStateOf(true) }
 
     var isImportingPhoto by remember { mutableStateOf(false) }
     var isExportingPoster by remember { mutableStateOf(false) }
@@ -195,8 +201,9 @@ fun GoalManagementScreen(
 
     // 记录本次页面内新导入的临时背景图，若用户未保存直接返回则自动清理
     val newlyImportedPaths = remember { mutableStateListOf<String>() }
-    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    // 使用 rememberSaveable 持久化相机临时路径与 URI，防止调起系统相机导致 Activity 重建时丢图
+    var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
     val initialTitleTrimmed = primaryGoal?.title?.trim().orEmpty()
     val initialMottoNormalized = initialMotto.ifBlank { "静水流深，一日一进" }.trim()
@@ -246,19 +253,19 @@ fun GoalManagementScreen(
         }
     }
 
-    // 相机拍照
+    // 相机拍照（TakePicture 委托系统相机，无需额外声明 CAMERA 权限；使用 rememberSaveable 防重建丢图）
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
-        val file = pendingCameraFile
-        val uri = pendingCameraUri
-        pendingCameraFile = null
-        pendingCameraUri = null
+        val file = pendingCameraFilePath?.let { File(it) }
+        val uri = pendingCameraUriString?.let { Uri.parse(it) }
+        pendingCameraFilePath = null
+        pendingCameraUriString = null
         if (success && uri != null) {
             scope.launch {
                 isImportingPhoto = true
                 val imported = onImportBgPhoto(uri)
-                LocalPhotoManager.deleteTempCameraFile(file)
+                withContext(Dispatchers.IO) { LocalPhotoManager.deleteTempCameraFile(file) }
                 isImportingPhoto = false
                 if (imported != null) {
                     haptic.confirm()
@@ -269,49 +276,32 @@ fun GoalManagementScreen(
                     snackbarHostState.showSnackbar("照片处理失败，请重试")
                 }
             }
-        } else {
-            LocalPhotoManager.deleteTempCameraFile(file)
+        } else if (file != null) {
+            scope.launch(Dispatchers.IO) { LocalPhotoManager.deleteTempCameraFile(file) }
         }
     }
 
     fun launchCameraCaptureSafely() {
         try {
             val (file, uri) = LocalPhotoManager.createTempCameraCapture(context)
-            pendingCameraFile = file
-            pendingCameraUri = uri
+            pendingCameraFilePath = file.absolutePath
+            pendingCameraUriString = uri.toString()
             takePictureLauncher.launch(uri)
         } catch (_: Exception) {
-            LocalPhotoManager.deleteTempCameraFile(pendingCameraFile)
-            pendingCameraFile = null
-            pendingCameraUri = null
+            val stale = pendingCameraFilePath?.let { File(it) }
+            pendingCameraFilePath = null
+            pendingCameraUriString = null
+            if (stale != null) {
+                scope.launch(Dispatchers.IO) { LocalPhotoManager.deleteTempCameraFile(stale) }
+            }
             scope.launch {
                 snackbarHostState.showSnackbar("未能调起系统相机，你可以直接点击「从相册选照片」")
             }
         }
     }
 
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            launchCameraCaptureSafely()
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar("未授予相机权限，可直接点击「从相册选照片」")
-            }
-        }
-    }
-
     fun launchCamera() {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            launchCameraCaptureSafely()
-        } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
+        launchCameraCaptureSafely()
     }
 
     val daysRemaining = ChronoUnit.DAYS.between(today, targetDate).coerceAtLeast(0L).toInt()
@@ -451,7 +441,7 @@ fun GoalManagementScreen(
                                 .weight(1f)
                                 .luobiPressFeedback {
                                     haptic.confirm()
-                                    posterAspect = aspect
+                                    posterAspectId = aspect.id
                                 },
                             shape = RoundedCornerShape(11.dp),
                             color = if (selected) LuoBiColors.AccentPineSoft else LuoBiColors.CardIvory,
@@ -848,7 +838,7 @@ fun GoalManagementScreen(
                     Column(modifier = Modifier.padding(16.dp)) {
                         // 常用目标快捷模板
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            items(GOAL_TITLE_PRESETS) { preset ->
+                            items(GOAL_TITLE_PRESETS, key = { it }) { preset ->
                                 val selected = title.trim() == preset
                                 Surface(
                                     modifier = Modifier.luobiPressFeedback {
@@ -939,7 +929,7 @@ fun GoalManagementScreen(
                                     val clean = raw.filter { it.isDigit() }.take(4)
                                     daysInput = clean
                                     clean.toIntOrNull()?.let { d ->
-                                        targetDate = today.plusDays(d.coerceIn(0, 3650).toLong())
+                                        targetDateEpochDay = today.plusDays(d.coerceIn(0, 3650).toLong()).toEpochDay()
                                     }
                                 },
                                 modifier = Modifier.weight(0.75f),
@@ -972,7 +962,7 @@ fun GoalManagementScreen(
                                         .weight(1f)
                                         .luobiPressFeedback {
                                             haptic.confirm()
-                                            targetDate = today.plusDays(days.toLong())
+                                            targetDateEpochDay = today.plusDays(days.toLong()).toEpochDay()
                                             daysInput = days.toString()
                                         },
                                     shape = RoundedCornerShape(9.dp),
@@ -1125,7 +1115,7 @@ fun GoalManagementScreen(
                     onClick = {
                         pickerState.selectedDateMillis?.let { utcMs ->
                             val picked = Instant.ofEpochMilli(utcMs).atZone(ZoneOffset.UTC).toLocalDate()
-                            targetDate = picked
+                            targetDateEpochDay = picked.toEpochDay()
                             daysInput = ChronoUnit.DAYS.between(today, picked).coerceAtLeast(0L).toString()
                         }
                         showDatePicker = false
@@ -1241,15 +1231,17 @@ private fun GoalPosterPreviewCanvas(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val bgModel: Any = remember(spec.bgPhotoRelativePath) {
+    val bgModel: Any = remember(context, spec.bgPhotoRelativePath) {
         if (spec.bgPhotoRelativePath.isBlank()) {
             R.drawable.bg_goal_default
         } else {
-            LocalPhotoManager.resolveFile(context, spec.bgPhotoRelativePath).takeIf { it.exists() }
-                ?: R.drawable.bg_goal_default
+            ImageRequest.Builder(context)
+                .data(LocalPhotoManager.resolveFile(context, spec.bgPhotoRelativePath))
+                .error(R.drawable.bg_goal_default)
+                .fallback(R.drawable.bg_goal_default)
+                .build()
         }
     }
-    val hasPhoto = true
     val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(spec.scrimLevel)
 
     val primaryText = Color(0xFFFFFDF9)
@@ -1316,15 +1308,11 @@ private fun GoalPosterPreviewCanvas(
                 }
 
                 // 中央大倒计时
-                val photoTextShadow = if (hasPhoto) {
-                    Shadow(
-                        color = Color.Black.copy(alpha = 0.45f),
-                        offset = Offset(0f, 2f),
-                        blurRadius = 6f,
-                    )
-                } else {
-                    null
-                }
+                val photoTextShadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.45f),
+                    offset = Offset(0f, 2f),
+                    blurRadius = 6f,
+                )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "距离  ${spec.title}  还有",
@@ -1357,16 +1345,13 @@ private fun GoalPosterPreviewCanvas(
                     Spacer(modifier = Modifier.height(6.dp))
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (hasPhoto) Color(0xFF14120F).copy(alpha = 0.36f) else LuoBiColors.StampVermilionSoft,
-                        border = BorderStroke(
-                            0.7.dp,
-                            if (hasPhoto) Color(0xFFFFFDF9).copy(alpha = 0.35f) else LuoBiColors.StampVermilion.copy(alpha = 0.35f),
-                        ),
+                        color = Color(0xFF14120F).copy(alpha = 0.36f),
+                        border = BorderStroke(0.7.dp, Color(0xFFFFFDF9).copy(alpha = 0.35f)),
                     ) {
                         Text(
                             text = spec.targetDateBadgeLabel(),
                             style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = if (hasPhoto) Color(0xFFFFFDF9) else LuoBiColors.StampVermilion,
+                            color = Color(0xFFFFFDF9),
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
@@ -1440,12 +1425,15 @@ private fun HomeGoalMiniPreviewStrip(
     scrimLevel: Int,
 ) {
     val context = LocalContext.current
-    val bgModel: Any = remember(bgPhotoPath) {
+    val bgModel: Any = remember(context, bgPhotoPath) {
         if (bgPhotoPath.isBlank()) {
             R.drawable.bg_goal_default
         } else {
-            LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
-                ?: R.drawable.bg_goal_default
+            ImageRequest.Builder(context)
+                .data(LocalPhotoManager.resolveFile(context, bgPhotoPath))
+                .error(R.drawable.bg_goal_default)
+                .fallback(R.drawable.bg_goal_default)
+                .build()
         }
     }
     val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(scrimLevel)

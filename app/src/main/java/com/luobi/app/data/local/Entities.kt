@@ -22,7 +22,12 @@ data class SubjectGroupEntity(
     val sortOrder: Int = 0,
 )
 
-@Entity(tableName = "subjects")
+@Entity(
+    tableName = "subjects",
+    indices = [
+        Index(value = ["groupId"]),
+    ],
+)
 data class SubjectEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val groupId: Long,
@@ -34,7 +39,13 @@ data class SubjectEntity(
     val sortOrder: Int = 0,
 )
 
-@Entity(tableName = "study_sessions")
+@Entity(
+    tableName = "study_sessions",
+    indices = [
+        Index(value = ["dateEpochDay"]),
+        Index(value = ["subjectId"]),
+    ],
+)
 data class StudySessionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val subjectId: Long,
@@ -46,7 +57,13 @@ data class StudySessionEntity(
     val isManualEntry: Boolean = false,
 )
 
-@Entity(tableName = "todos")
+@Entity(
+    tableName = "todos",
+    indices = [
+        Index(value = ["dateEpochDay"]),
+        Index(value = ["subjectId"]),
+    ],
+)
 data class TodoEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -78,7 +95,12 @@ data class PhotoAttachmentEntity(
     val createdAtMillis: Long = 0L,
 )
 
-@Entity(tableName = "daily_notes")
+@Entity(
+    tableName = "daily_notes",
+    indices = [
+        Index(value = ["dateEpochDay"]),
+    ],
+)
 data class DailyNoteEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val dateEpochDay: Long,
@@ -105,7 +127,14 @@ data class DailyReviewEntity(
     val updatedAtMillis: Long = 0,
 )
 
-@Entity(tableName = "stuck_points")
+@Entity(
+    tableName = "stuck_points",
+    indices = [
+        Index(value = ["sourceDateEpochDay"]),
+        Index(value = ["sourceTodoId"]),
+        Index(value = ["isResolved"]),
+    ],
+)
 data class StuckPointEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sourceDateEpochDay: Long,

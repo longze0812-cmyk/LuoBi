@@ -11,8 +11,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class FocusTimerUiState(
     val status: TimerStatus = TimerStatus.IDLE,
@@ -72,36 +76,85 @@ class FocusTimerController(
 ) {
     private val store = TimerStateStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val saveMutex = Mutex()
 
     private var snapshot: TimerSnapshot = store.read()
     private val _uiState = MutableStateFlow(buildUiState(snapshot))
     val uiState: StateFlow<FocusTimerUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var hasActiveUiCollector: Boolean = false
     private var tickerJob: Job? = null
 
     init {
         FocusTimerService.ensureChannels(context)
         reconcileAfterRestore()
+        // 仅当存在前台 UI 观察者（collectAsStateWithLifecycle）时驱动 5Hz 刷新，退后台即刻暂停 ticker 省电
+        scope.launch {
+            _uiState.subscriptionCount
+                .map { it > 0 }
+                .distinctUntilChanged()
+                .collect { active ->
+                    hasActiveUiCollector = active
+                    if (active) {
+                        refreshNow()
+                        if (snapshot.status == TimerStatus.RUNNING) {
+                            startTickerIfObserved()
+                        }
+                    } else {
+                        stopTicker()
+                    }
+                }
+        }
     }
 
     private fun reconcileAfterRestore() {
         val currentBoot = store.currentBootCount()
         if (snapshot.status == TimerStatus.RUNNING) {
-            val elapsedMs = snapshot.computeElapsedMs(currentBootCount = currentBoot)
-            if (snapshot.mode == TimerMode.COUNTDOWN && elapsedMs >= snapshot.targetDurationSeconds * 1000L) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowWall = System.currentTimeMillis()
+            val elapsedMs = snapshot.computeElapsedMs(
+                nowElapsedRealtimeMs = nowElapsed,
+                nowWallMs = nowWall,
+                currentBootCount = currentBoot,
+            )
+            val targetMs = snapshot.targetDurationSeconds * 1000L
+            if (snapshot.mode == TimerMode.COUNTDOWN && elapsedMs >= targetMs) {
+                val overshootMs = (elapsedMs - targetMs).coerceAtLeast(0L)
+                val completedWall = (nowWall - overshootMs).coerceAtLeast(snapshot.sessionStartWallMs)
+                val shouldNotify = !snapshot.completionNotified
+                val subjectName = snapshot.subjectName.ifBlank { "专注学习" }
+                val durationMinutes = (snapshot.targetDurationSeconds / 60L).toInt().coerceAtLeast(1)
                 snapshot = snapshot.copy(
                     status = TimerStatus.COMPLETED,
-                    accumulatedMs = snapshot.targetDurationSeconds * 1000L,
+                    accumulatedMs = targetMs,
+                    lastActiveWallMs = completedWall,
+                    completionNotified = true,
                 )
-                store.writeSync(snapshot)
+                store.write(snapshot)
                 _uiState.value = buildUiState(snapshot)
                 FocusTimerService.cancelCountdownAlarm(context)
-                FocusTimerService.stopService(context)
+                if (shouldNotify) {
+                    FocusTimerService.notifyCompleted(context, subjectName, durationMinutes)
+                } else {
+                    FocusTimerService.stopService(context)
+                }
             } else {
+                // 若设备发生过重启，立即 rebase 为当前启动周期的单调时钟基准，避免后续永久退化为墙上时钟
+                val rebooted = snapshot.bootCount >= 0 && currentBoot >= 0 && currentBoot != snapshot.bootCount
+                if (rebooted) {
+                    snapshot = snapshot.copy(
+                        accumulatedMs = elapsedMs,
+                        segmentStartElapsedRealtimeMs = nowElapsed,
+                        segmentStartWallMs = nowWall,
+                        bootCount = currentBoot,
+                    )
+                    store.write(snapshot)
+                }
                 _uiState.value = buildUiState(snapshot)
-                startTicker()
+                startTickerIfObserved()
                 if (snapshot.mode == TimerMode.COUNTDOWN) {
-                    val remain = (snapshot.targetDurationSeconds * 1000L - elapsedMs).coerceAtLeast(1_000L)
+                    val remain = (targetMs - elapsedMs).coerceAtLeast(1_000L)
                     FocusTimerService.scheduleCountdownAlarm(context, remain)
                 }
                 FocusTimerService.syncForeground(context)
@@ -112,7 +165,7 @@ class FocusTimerController(
     }
 
     /**
-     * Activity onResume 或从后台/息屏返回时立即校准显示，零延迟。
+     * Activity onResume、回到前台或倒计时闹钟唤醒时立即校准显示，零延迟。
      */
     fun refreshNow() {
         if (snapshot.status != TimerStatus.RUNNING) {
@@ -121,7 +174,7 @@ class FocusTimerController(
         }
         val elapsedMs = snapshot.computeElapsedMs(currentBootCount = store.currentBootCount())
         if (snapshot.mode == TimerMode.COUNTDOWN && elapsedMs >= snapshot.targetDurationSeconds * 1000L) {
-            onCountdownCompleted()
+            onCountdownCompleted(elapsedMs)
         } else {
             _uiState.value = buildUiState(snapshot)
         }
@@ -130,14 +183,14 @@ class FocusTimerController(
     fun selectSubjectIfIdle(subjectId: Long, subjectName: String) {
         if (snapshot.status != TimerStatus.IDLE) return
         snapshot = snapshot.copy(subjectId = subjectId, subjectName = subjectName)
-        store.writeSync(snapshot)
+        store.write(snapshot)
         _uiState.value = buildUiState(snapshot)
     }
 
     fun setMode(mode: TimerMode) {
         if (snapshot.status != TimerStatus.IDLE) return
         snapshot = snapshot.copy(mode = mode)
-        store.writeSync(snapshot)
+        store.write(snapshot)
         _uiState.value = buildUiState(snapshot)
     }
 
@@ -145,11 +198,12 @@ class FocusTimerController(
         if (snapshot.status != TimerStatus.IDLE) return
         val clampedSec = minutes.coerceIn(1, 240) * 60L
         snapshot = snapshot.copy(targetDurationSeconds = clampedSec)
-        store.writeSync(snapshot)
+        store.write(snapshot)
         _uiState.value = buildUiState(snapshot)
     }
 
     fun start(subjectId: Long, subjectName: String) {
+        if (snapshot.status != TimerStatus.IDLE) return
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
         snapshot = snapshot.copy(
@@ -161,10 +215,12 @@ class FocusTimerController(
             segmentStartWallMs = nowWall,
             bootCount = store.currentBootCount(),
             sessionStartWallMs = nowWall,
+            lastActiveWallMs = nowWall,
+            completionNotified = false,
         )
-        store.writeSync(snapshot)
+        store.write(snapshot)
         _uiState.value = buildUiState(snapshot)
-        startTicker()
+        startTickerIfObserved()
         if (snapshot.mode == TimerMode.COUNTDOWN) {
             FocusTimerService.scheduleCountdownAlarm(context, snapshot.targetDurationSeconds * 1000L)
         } else {
@@ -175,12 +231,17 @@ class FocusTimerController(
 
     fun pause() {
         if (snapshot.status != TimerStatus.RUNNING) return
-        val elapsedMs = snapshot.computeElapsedMs(currentBootCount = store.currentBootCount())
+        val nowWall = System.currentTimeMillis()
+        val elapsedMs = snapshot.computeElapsedMs(
+            nowWallMs = nowWall,
+            currentBootCount = store.currentBootCount(),
+        )
         snapshot = snapshot.copy(
             status = TimerStatus.PAUSED,
             accumulatedMs = elapsedMs,
+            lastActiveWallMs = nowWall,
         )
-        store.writeSync(snapshot)
+        store.write(snapshot)
         stopTicker()
         FocusTimerService.cancelCountdownAlarm(context)
         _uiState.value = buildUiState(snapshot)
@@ -196,10 +257,11 @@ class FocusTimerController(
             segmentStartElapsedRealtimeMs = nowElapsed,
             segmentStartWallMs = nowWall,
             bootCount = store.currentBootCount(),
+            lastActiveWallMs = nowWall,
         )
-        store.writeSync(snapshot)
+        store.write(snapshot)
         _uiState.value = buildUiState(snapshot)
-        startTicker()
+        startTickerIfObserved()
         if (snapshot.mode == TimerMode.COUNTDOWN) {
             val remainingMs = (snapshot.targetDurationSeconds * 1000L - snapshot.accumulatedMs).coerceAtLeast(1_000L)
             FocusTimerService.scheduleCountdownAlarm(context, remainingMs)
@@ -207,37 +269,58 @@ class FocusTimerController(
         FocusTimerService.syncForeground(context)
     }
 
-    suspend fun finishAndSave(note: String): Long? {
-        if (snapshot.status == TimerStatus.IDLE) return null
-        val finalElapsedMs = snapshot.computeElapsedMs(currentBootCount = store.currentBootCount())
+    suspend fun finishAndSave(note: String): Long? = saveMutex.withLock {
+        val current = snapshot
+        if (current.status == TimerStatus.IDLE) return@withLock null
+        // 先停止 ticker 防止存档期间倒计时归零误弹完成通知或重入双写
+        stopTicker()
+        FocusTimerService.cancelCountdownAlarm(context)
+
+        val nowWall = System.currentTimeMillis()
+        val finalElapsedMs = current.computeElapsedMs(
+            nowWallMs = nowWall,
+            currentBootCount = store.currentBootCount(),
+        )
         val durationSeconds = when {
-            snapshot.status == TimerStatus.COMPLETED && snapshot.mode == TimerMode.COUNTDOWN ->
-                snapshot.targetDurationSeconds
+            current.status == TimerStatus.COMPLETED && current.mode == TimerMode.COUNTDOWN ->
+                current.targetDurationSeconds
             else -> (finalElapsedMs / 1000L).coerceAtLeast(1L)
         }
-        val subjectId = snapshot.subjectId
-        val startWall = if (snapshot.sessionStartWallMs > 0L) {
-            snapshot.sessionStartWallMs
-        } else {
-            System.currentTimeMillis() - durationSeconds * 1000L
+        val subjectId = current.subjectId
+        // 延迟存档时优先使用真实完成/暂停时刻，避免前一日完成的专注被错拆到次日
+        val rawEndWall = when (current.status) {
+            TimerStatus.RUNNING -> nowWall
+            else -> current.lastActiveWallMs.takeIf { it > 0L } ?: nowWall
         }
-        val endWall = System.currentTimeMillis()
-
-        val savedId = if (subjectId > 0L) {
-            repository.recordStudySession(
-                subjectId = subjectId,
-                startTimeMillis = startWall,
-                endTimeMillis = endWall,
-                durationSeconds = durationSeconds,
-                note = note,
-                isManualEntry = false,
-            )
+        val startWall = if (current.sessionStartWallMs > 0L) {
+            current.sessionStartWallMs
         } else {
-            null
+            rawEndWall - durationSeconds * 1000L
+        }
+        val endWall = maxOf(rawEndWall, startWall + durationSeconds * 1000L)
+
+        val savedId = try {
+            if (subjectId > 0L) {
+                repository.recordStudySession(
+                    subjectId = subjectId,
+                    startTimeMillis = startWall,
+                    endTimeMillis = endWall,
+                    durationSeconds = durationSeconds,
+                    note = note,
+                    isManualEntry = false,
+                )
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            if (snapshot.status == TimerStatus.RUNNING) {
+                startTickerIfObserved()
+            }
+            throw e
         }
 
         resetToIdle()
-        return savedId
+        savedId
     }
 
     fun discard() {
@@ -252,34 +335,44 @@ class FocusTimerController(
             segmentStartElapsedRealtimeMs = 0L,
             segmentStartWallMs = 0L,
             sessionStartWallMs = 0L,
+            lastActiveWallMs = 0L,
+            completionNotified = false,
         )
-        store.writeSync(snapshot)
+        store.write(snapshot)
         _uiState.value = buildUiState(snapshot)
         FocusTimerService.cancelCountdownAlarm(context)
         FocusTimerService.stopService(context)
     }
 
-    private fun onCountdownCompleted() {
+    private fun onCountdownCompleted(observedElapsedMs: Long? = null) {
+        if (snapshot.status == TimerStatus.COMPLETED && snapshot.completionNotified) return
         stopTicker()
         FocusTimerService.cancelCountdownAlarm(context)
+        val nowWall = System.currentTimeMillis()
+        val targetMs = snapshot.targetDurationSeconds * 1000L
+        val overshootMs = ((observedElapsedMs ?: targetMs) - targetMs).coerceAtLeast(0L)
+        val completedWall = (nowWall - overshootMs).coerceAtLeast(snapshot.sessionStartWallMs)
         val subjectName = snapshot.subjectName.ifBlank { "专注学习" }
         val durationMinutes = (snapshot.targetDurationSeconds / 60L).toInt().coerceAtLeast(1)
         snapshot = snapshot.copy(
             status = TimerStatus.COMPLETED,
-            accumulatedMs = snapshot.targetDurationSeconds * 1000L,
+            accumulatedMs = targetMs,
+            lastActiveWallMs = completedWall,
+            completionNotified = true,
         )
-        store.writeSync(snapshot)
+        store.write(snapshot)
         _uiState.value = buildUiState(snapshot)
         FocusTimerService.notifyCompleted(context, subjectName, durationMinutes)
     }
 
-    private fun startTicker() {
-        tickerJob?.cancel()
+    private fun startTickerIfObserved() {
+        if (!hasActiveUiCollector || snapshot.status != TimerStatus.RUNNING) return
+        if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
-            while (isActive && snapshot.status == TimerStatus.RUNNING) {
+            while (isActive && snapshot.status == TimerStatus.RUNNING && hasActiveUiCollector) {
                 val elapsedMs = snapshot.computeElapsedMs(currentBootCount = store.currentBootCount())
                 if (snapshot.mode == TimerMode.COUNTDOWN && elapsedMs >= snapshot.targetDurationSeconds * 1000L) {
-                    onCountdownCompleted()
+                    onCountdownCompleted(elapsedMs)
                     break
                 }
                 _uiState.value = buildUiState(snapshot)

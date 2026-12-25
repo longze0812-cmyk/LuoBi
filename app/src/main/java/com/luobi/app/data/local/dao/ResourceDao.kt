@@ -16,6 +16,9 @@ interface ResourceDao {
     @Query("SELECT * FROM resource_folders ORDER BY sortOrder ASC, id ASC")
     fun observeAllFolders(): Flow<List<ResourceFolderEntity>>
 
+    @Query("SELECT COUNT(*) FROM resource_folders")
+    suspend fun countAllFolders(): Int
+
     @Query("SELECT * FROM resource_folders ORDER BY sortOrder ASC, id ASC")
     suspend fun getAllFoldersOnce(): List<ResourceFolderEntity>
 
@@ -44,6 +47,15 @@ interface ResourceDao {
 
     @Query("SELECT * FROM resource_items ORDER BY isPinned DESC, updatedAtMillis DESC, createdAtMillis DESC, id DESC")
     fun observeAllItems(): Flow<List<ResourceItemEntity>>
+
+    @Query("SELECT COUNT(*) FROM resource_items")
+    suspend fun countAllItems(): Int
+
+    @Query("SELECT COUNT(*) FROM resource_items WHERE isLocked = 1")
+    suspend fun countLockedItems(): Int
+
+    @Query("UPDATE resource_items SET subjectId = NULL WHERE subjectId = :subjectId")
+    suspend fun clearSubjectFromResources(subjectId: Long)
 
     @Query("SELECT * FROM resource_items ORDER BY id ASC")
     suspend fun getAllItemsOnce(): List<ResourceItemEntity>

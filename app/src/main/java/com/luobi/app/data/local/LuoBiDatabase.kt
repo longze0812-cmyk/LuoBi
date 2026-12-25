@@ -28,8 +28,8 @@ import com.luobi.app.data.local.dao.TodayDao
         ResourceFolderEntity::class,
         ResourceItemEntity::class,
     ],
-    version = 3,
-    exportSchema = false,
+    version = 4,
+    exportSchema = true,
 )
 abstract class LuoBiDatabase : RoomDatabase() {
     abstract fun subjectDao(): SubjectDao
@@ -39,7 +39,7 @@ abstract class LuoBiDatabase : RoomDatabase() {
     abstract fun resourceDao(): ResourceDao
 
     companion object {
-        const val CURRENT_VERSION = 3
+        const val CURRENT_VERSION = 4
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -97,6 +97,20 @@ abstract class LuoBiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_subjects_groupId` ON `subjects` (`groupId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_study_sessions_dateEpochDay` ON `study_sessions` (`dateEpochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_study_sessions_subjectId` ON `study_sessions` (`subjectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_todos_dateEpochDay` ON `todos` (`dateEpochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_todos_subjectId` ON `todos` (`subjectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_daily_notes_dateEpochDay` ON `daily_notes` (`dateEpochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stuck_points_sourceDateEpochDay` ON `stuck_points` (`sourceDateEpochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stuck_points_sourceTodoId` ON `stuck_points` (`sourceTodoId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stuck_points_isResolved` ON `stuck_points` (`isResolved`)")
+            }
+        }
+
         @Volatile
         private var instance: LuoBiDatabase? = null
 
@@ -107,7 +121,7 @@ abstract class LuoBiDatabase : RoomDatabase() {
                     LuoBiDatabase::class.java,
                     "luobi.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

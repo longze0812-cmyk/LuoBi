@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -899,11 +901,11 @@ private fun SubjectEditorBottomSheet(
                     color = LuoBiColors.InkSecondary,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    activeGroups.take(3).forEach { group ->
+                    items(activeGroups, key = { it.id }) { group ->
                         val selected = selectedGroupId == group.id
                         Surface(
                             modifier = Modifier.luobiPressFeedback { selectedGroupId = group.id },

@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import android.os.Build
 import androidx.datastore.preferences.core.edit
 import androidx.room.withTransaction
 import com.luobi.app.BuildConfig
@@ -30,12 +31,16 @@ import com.luobi.app.security.LocalBiometricKeyWrapper
 import com.luobi.app.security.SecretVaultManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -95,7 +100,10 @@ class BackupRestoreManager(
     private val context: Context,
     private val database: LuoBiDatabase,
     private val vaultManager: SecretVaultManager,
+    private val onBeforeRestore: () -> Unit = {},
 ) {
+    private val ioMutex = Mutex()
+
     companion object {
         private const val FORMAT_VERSION = 1
         private const val ENTRY_MANIFEST = "manifest.json"
@@ -103,6 +111,8 @@ class BackupRestoreManager(
         private const val ENTRY_PREFS = "prefs/preferences.json"
         private const val PREFIX_PHOTOS = "files/${LocalPhotoManager.PHOTO_DIR_NAME}/"
         private const val PREFIX_RESOURCES = "files/${LocalResourceManager.RESOURCE_DIR_NAME}/"
+        private const val MAX_META_JSON_BYTES = 4 * 1024 * 1024
+        private const val MAX_TOTAL_UNZIP_BYTES = 512L * 1024L * 1024L
 
         private val displayTimeFormatter: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm")
@@ -137,6 +147,37 @@ class BackupRestoreManager(
             }
             return total
         }
+
+        internal fun readBytesLimited(input: InputStream, maxBytes: Int): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalStateException("备份元数据体积异常，已中止解析")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+
+        private fun copyLimited(input: InputStream, output: OutputStream, maxRemainingBytes: Long): Long {
+            val buf = ByteArray(16384)
+            var copied = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                copied += n
+                if (copied > maxRemainingBytes) {
+                    throw IllegalStateException("备份包解压体积超过安全上限，已中止恢复")
+                }
+                output.write(buf, 0, n)
+            }
+            return copied
+        }
     }
 
     suspend fun exportBackupToUri(targetUri: Uri): Result<BackupExportSummary> = withContext(Dispatchers.IO) {
@@ -164,106 +205,128 @@ class BackupRestoreManager(
     /**
      * 生成完整 .zip 备份到指定本地 File（同时供 SAF 导出与真机自测检验）。
      */
-    suspend fun buildBackupZipFile(outputFile: File): BackupExportSummary = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        // 1. Flush WAL so luobi.db on disk is self-contained and up to date
-        try {
-            database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+    suspend fun buildBackupZipFile(outputFile: File): BackupExportSummary = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val tempDbSnapshot = File(context.cacheDir, "luobi_db_snapshot_$now.db")
+            try {
+                // 1. 生成一致的 SQLite 数据库快照（API 30+ 优先 VACUUM INTO 避免 WAL 热拷贝竞争，低版本回退 checkpoint）
+                val dbFileToPack = createConsistentDbSnapshot(tempDbSnapshot) ?: run {
+                    try {
+                        database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                    } catch (_: Exception) {
+                    }
+                    context.getDatabasePath("luobi.db")
+                }
+
+                val prefs = context.luobiDataStore.data.first()
+
+                val photoFiles = LocalPhotoManager.photosDir(context)
+                    .listFiles()
+                    ?.filter { it.isFile }
+                    .orEmpty()
+                val resourceFiles = LocalResourceManager.resourcesDir(context)
+                    .listFiles()
+                    ?.filter { it.isFile }
+                    .orEmpty()
+
+                val sessionCount = database.studySessionDao().countAllSessions()
+                val todoCount = database.calendarReviewDao().countAllTodos()
+                val reviewCount = database.calendarReviewDao().countAllDailyReviews()
+                val stuckPointCount = database.calendarReviewDao().countAllStuckPoints()
+                val folderCount = database.resourceDao().countAllFolders()
+                val resourceCount = database.resourceDao().countAllItems()
+                val lockedCount = database.resourceDao().countLockedItems()
+                val hasVault = !prefs[LuoBiPrefKeys.VAULT_SALT_B64].isNullOrBlank() &&
+                    !prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64].isNullOrBlank()
+
+                val prefsJson = JSONObject().apply {
+                    put("eveningReviewEnabled", prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false)
+                    put("eveningReviewHour", prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22)
+                    put("eveningReviewMinute", prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0)
+                    put("hapticsEnabled", prefs[LuoBiPrefKeys.HAPTICS_ENABLED] ?: true)
+                    put("backupReminderEnabled", prefs[LuoBiPrefKeys.BACKUP_REMINDER_ENABLED] ?: true)
+                    put("lastReviewTemplate", prefs[LuoBiPrefKeys.LAST_REVIEW_TEMPLATE] ?: "general")
+                    prefs[LuoBiPrefKeys.SELECTED_SUBJECT_ID]?.let { put("selectedSubjectId", it) }
+                    put("dailyGoalMinutes", prefs[LuoBiPrefKeys.DAILY_GOAL_MINUTES] ?: 240)
+                    put("firstThingDoneEpochDay", prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] ?: -1L)
+                    put("goalMotto", prefs[LuoBiPrefKeys.GOAL_MOTTO] ?: "静水流深，一日一进")
+                    put("notificationGuideDismissed", prefs[LuoBiPrefKeys.NOTIFICATION_GUIDE_DISMISSED] ?: false)
+                    put("vaultAutoLockSeconds", prefs[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] ?: 180)
+                    // 跨设备可恢复的 PBKDF2 盐与校验密文（绝不含明文口令，亦不导出本机 Keystore 包装密钥）
+                    put("vaultSaltB64", prefs[LuoBiPrefKeys.VAULT_SALT_B64] ?: "")
+                    put("vaultVerifierB64", prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] ?: "")
+                    // 目标倒计时背景照片路径与风格
+                    put("goalBgPhotoPath", prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH] ?: "")
+                    put("goalBgScrimLevel", prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] ?: 1)
+                    put("goalPosterRatio", prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] ?: "3:4")
+                }
+
+                val manifestJson = JSONObject().apply {
+                    put("formatVersion", FORMAT_VERSION)
+                    put("appId", context.packageName)
+                    put("appVersionName", BuildConfig.VERSION_NAME)
+                    put("exportedAtMillis", now)
+                    put("exportedAtDisplay", formatBackupTime(now))
+                    put("dbSchemaVersion", LuoBiDatabase.CURRENT_VERSION)
+                    put("hasVaultPassphrase", hasVault)
+                    put(
+                        "counts",
+                        JSONObject().apply {
+                            put("sessions", sessionCount)
+                            put("todos", todoCount)
+                            put("dailyReviews", reviewCount)
+                            put("stuckPoints", stuckPointCount)
+                            put("photoFiles", photoFiles.size)
+                            put("resourceFolders", folderCount)
+                            put("resourceItems", resourceCount)
+                            put("resourceFiles", resourceFiles.size)
+                            put("lockedItems", lockedCount)
+                        },
+                    )
+                }
+
+                ZipOutputStream(FileOutputStream(outputFile)).use { zos ->
+                    writeStringEntry(zos, ENTRY_MANIFEST, manifestJson.toString(2))
+                    writeStringEntry(zos, ENTRY_PREFS, prefsJson.toString(2))
+                    if (dbFileToPack.exists()) {
+                        writeFileEntry(zos, ENTRY_DB, dbFileToPack)
+                    }
+                    photoFiles.forEach { file ->
+                        writeFileEntry(zos, PREFIX_PHOTOS + file.name, file)
+                    }
+                    resourceFiles.forEach { file ->
+                        writeFileEntry(zos, PREFIX_RESOURCES + file.name, file)
+                    }
+                }
+
+                BackupExportSummary(
+                    exportedAtMillis = now,
+                    totalZipBytes = outputFile.length(),
+                    sessionCount = sessionCount,
+                    todoCount = todoCount,
+                    photoFileCount = photoFiles.size,
+                    resourceItemCount = resourceCount,
+                    resourceFileCount = resourceFiles.size,
+                    lockedItemCount = lockedCount,
+                )
+            } finally {
+                tempDbSnapshot.delete()
+            }
+        }
+    }
+
+    private fun createConsistentDbSnapshot(targetFile: File): File? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return try {
+            if (targetFile.exists()) targetFile.delete()
+            val escaped = targetFile.absolutePath.replace("'", "''")
+            database.openHelper.writableDatabase.execSQL("VACUUM INTO '$escaped'")
+            targetFile.takeIf { it.exists() && it.length() > 0L }
         } catch (_: Exception) {
+            targetFile.delete()
+            null
         }
-
-        val dbFile = context.getDatabasePath("luobi.db")
-        val prefs = context.luobiDataStore.data.first()
-
-        val photoFiles = LocalPhotoManager.photosDir(context)
-            .listFiles()
-            ?.filter { it.isFile }
-            .orEmpty()
-        val resourceFiles = LocalResourceManager.resourcesDir(context)
-            .listFiles()
-            ?.filter { it.isFile }
-            .orEmpty()
-
-        val sessions = database.studySessionDao().observeAllSessions().first()
-        val todos = database.calendarReviewDao().observeAllTodos().first()
-        val reviews = database.calendarReviewDao().observeAllDailyReviews().first()
-        val stuckPoints = database.calendarReviewDao().observeAllStuckPoints().first()
-        val folders = database.resourceDao().getAllFoldersOnce()
-        val resources = database.resourceDao().getAllItemsOnce()
-        val lockedCount = resources.count { it.isLocked }
-        val hasVault = !prefs[LuoBiPrefKeys.VAULT_SALT_B64].isNullOrBlank() &&
-            !prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64].isNullOrBlank()
-
-        val prefsJson = JSONObject().apply {
-            put("eveningReviewEnabled", prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] ?: false)
-            put("eveningReviewHour", prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] ?: 22)
-            put("eveningReviewMinute", prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] ?: 0)
-            put("hapticsEnabled", prefs[LuoBiPrefKeys.HAPTICS_ENABLED] ?: true)
-            put("backupReminderEnabled", prefs[LuoBiPrefKeys.BACKUP_REMINDER_ENABLED] ?: true)
-            put("lastReviewTemplate", prefs[LuoBiPrefKeys.LAST_REVIEW_TEMPLATE] ?: "general")
-            prefs[LuoBiPrefKeys.SELECTED_SUBJECT_ID]?.let { put("selectedSubjectId", it) }
-            put("dailyGoalMinutes", prefs[LuoBiPrefKeys.DAILY_GOAL_MINUTES] ?: 240)
-            put("firstThingDoneEpochDay", prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] ?: -1L)
-            put("goalMotto", prefs[LuoBiPrefKeys.GOAL_MOTTO] ?: "静水流深，一日一进")
-            put("notificationGuideDismissed", prefs[LuoBiPrefKeys.NOTIFICATION_GUIDE_DISMISSED] ?: false)
-            put("vaultAutoLockSeconds", prefs[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] ?: 180)
-            // 跨设备可恢复的 PBKDF2 盐与校验密文（绝不含明文口令，亦不导出本机 Keystore 包装密钥）
-            put("vaultSaltB64", prefs[LuoBiPrefKeys.VAULT_SALT_B64] ?: "")
-            put("vaultVerifierB64", prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] ?: "")
-            // 目标倒计时背景照片路径与风格
-            put("goalBgPhotoPath", prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH] ?: "")
-            put("goalBgScrimLevel", prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] ?: 1)
-            put("goalPosterRatio", prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] ?: "3:4")
-        }
-
-        val manifestJson = JSONObject().apply {
-            put("formatVersion", FORMAT_VERSION)
-            put("appId", context.packageName)
-            put("appVersionName", BuildConfig.VERSION_NAME)
-            put("exportedAtMillis", now)
-            put("exportedAtDisplay", formatBackupTime(now))
-            put("dbSchemaVersion", LuoBiDatabase.CURRENT_VERSION)
-            put("hasVaultPassphrase", hasVault)
-            put(
-                "counts",
-                JSONObject().apply {
-                    put("sessions", sessions.size)
-                    put("todos", todos.size)
-                    put("dailyReviews", reviews.size)
-                    put("stuckPoints", stuckPoints.size)
-                    put("photoFiles", photoFiles.size)
-                    put("resourceFolders", folders.size)
-                    put("resourceItems", resources.size)
-                    put("resourceFiles", resourceFiles.size)
-                    put("lockedItems", lockedCount)
-                },
-            )
-        }
-
-        ZipOutputStream(FileOutputStream(outputFile)).use { zos ->
-            writeStringEntry(zos, ENTRY_MANIFEST, manifestJson.toString(2))
-            writeStringEntry(zos, ENTRY_PREFS, prefsJson.toString(2))
-            if (dbFile.exists()) {
-                writeFileEntry(zos, ENTRY_DB, dbFile)
-            }
-            photoFiles.forEach { file ->
-                writeFileEntry(zos, PREFIX_PHOTOS + file.name, file)
-            }
-            resourceFiles.forEach { file ->
-                writeFileEntry(zos, PREFIX_RESOURCES + file.name, file)
-            }
-        }
-
-        BackupExportSummary(
-            exportedAtMillis = now,
-            totalZipBytes = outputFile.length(),
-            sessionCount = sessions.size,
-            todoCount = todos.size,
-            photoFileCount = photoFiles.size,
-            resourceItemCount = resources.size,
-            resourceFileCount = resourceFiles.size,
-            lockedItemCount = lockedCount,
-        )
     }
 
     /**
@@ -302,7 +365,7 @@ class BackupRestoreManager(
                     }
                     when {
                         name == ENTRY_MANIFEST -> {
-                            manifestText = zis.readBytes().toString(Charsets.UTF_8)
+                            manifestText = readBytesLimited(zis, MAX_META_JSON_BYTES).toString(Charsets.UTF_8)
                         }
                         name == ENTRY_DB -> {
                             val header = ByteArray(16)
@@ -384,186 +447,238 @@ class BackupRestoreManager(
         }
     }
 
-    suspend fun restoreFromBackupFile(zipFile: File): Result<RestoreSummary> = withContext(Dispatchers.IO) {
-        val stagingDir = File(context.cacheDir, "restore_staging_${System.currentTimeMillis()}")
-        try {
-            val inspect = inspectBackupFile(zipFile)
-            if (!inspect.isValid) {
-                return@withContext Result.failure(IllegalArgumentException(inspect.errorMessage ?: "备份包校验失败"))
-            }
+    suspend fun restoreFromBackupFile(zipFile: File): Result<RestoreSummary> = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val stamp = System.currentTimeMillis()
+            val stagingDir = File(context.cacheDir, "restore_staging_$stamp")
+            val newPhotosDir = File(context.filesDir, "${LocalPhotoManager.PHOTO_DIR_NAME}_new_$stamp")
+            val bakPhotosDir = File(context.filesDir, "${LocalPhotoManager.PHOTO_DIR_NAME}_bak_$stamp")
+            val newResourcesDir = File(context.filesDir, "${LocalResourceManager.RESOURCE_DIR_NAME}_new_$stamp")
+            val bakResourcesDir = File(context.filesDir, "${LocalResourceManager.RESOURCE_DIR_NAME}_bak_$stamp")
+            var photosSwapped = false
+            var resourcesSwapped = false
 
-            stagingDir.mkdirs()
-            val stagedDbFile = File(stagingDir, "luobi.db")
-            val stagedPhotosDir = File(stagingDir, LocalPhotoManager.PHOTO_DIR_NAME).apply { mkdirs() }
-            val stagedResourcesDir = File(stagingDir, LocalResourceManager.RESOURCE_DIR_NAME).apply { mkdirs() }
-            var prefsJsonText: String? = null
+            try {
+                val inspect = inspectBackupFile(zipFile)
+                if (!inspect.isValid) {
+                    return@withContext Result.failure(IllegalArgumentException(inspect.errorMessage ?: "备份包校验失败"))
+                }
 
-            ZipInputStream(FileInputStream(zipFile)).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    if (!entry.isDirectory && !name.contains("..") && !name.startsWith("/")) {
-                        when {
-                            name == ENTRY_DB -> {
-                                FileOutputStream(stagedDbFile).use { fos -> zis.copyTo(fos) }
-                            }
-                            name == ENTRY_PREFS -> {
-                                prefsJsonText = zis.readBytes().toString(Charsets.UTF_8)
-                            }
-                            name.startsWith(PREFIX_PHOTOS) -> {
-                                val fileName = name.removePrefix(PREFIX_PHOTOS)
-                                if (fileName.isNotBlank() && !fileName.contains("/") && !fileName.contains("\\")) {
-                                    FileOutputStream(File(stagedPhotosDir, fileName)).use { fos -> zis.copyTo(fos) }
+                stagingDir.mkdirs()
+                newPhotosDir.mkdirs()
+                newResourcesDir.mkdirs()
+                val stagedDbFile = File(stagingDir, "luobi.db")
+                var prefsJsonText: String? = null
+                var totalUnzippedBytes = 0L
+
+                ZipInputStream(FileInputStream(zipFile)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name
+                        if (!entry.isDirectory && !name.contains("..") && !name.startsWith("/") && !name.startsWith("\\")) {
+                            val remaining = (MAX_TOTAL_UNZIP_BYTES - totalUnzippedBytes).coerceAtLeast(0L)
+                            when {
+                                name == ENTRY_DB -> {
+                                    FileOutputStream(stagedDbFile).use { fos ->
+                                        totalUnzippedBytes += copyLimited(zis, fos, remaining)
+                                    }
                                 }
-                            }
-                            name.startsWith(PREFIX_RESOURCES) -> {
-                                val fileName = name.removePrefix(PREFIX_RESOURCES)
-                                if (fileName.isNotBlank() && !fileName.contains("/") && !fileName.contains("\\")) {
-                                    FileOutputStream(File(stagedResourcesDir, fileName)).use { fos -> zis.copyTo(fos) }
+                                name == ENTRY_PREFS -> {
+                                    val bytes = readBytesLimited(zis, MAX_META_JSON_BYTES)
+                                    totalUnzippedBytes += bytes.size
+                                    prefsJsonText = bytes.toString(Charsets.UTF_8)
+                                }
+                                name.startsWith(PREFIX_PHOTOS) -> {
+                                    val fileName = name.removePrefix(PREFIX_PHOTOS)
+                                    if (fileName.isNotBlank() && !fileName.contains("/") && !fileName.contains("\\")) {
+                                        FileOutputStream(File(newPhotosDir, fileName)).use { fos ->
+                                            totalUnzippedBytes += copyLimited(zis, fos, remaining)
+                                        }
+                                    }
+                                }
+                                name.startsWith(PREFIX_RESOURCES) -> {
+                                    val fileName = name.removePrefix(PREFIX_RESOURCES)
+                                    if (fileName.isNotBlank() && !fileName.contains("/") && !fileName.contains("\\")) {
+                                        FileOutputStream(File(newResourcesDir, fileName)).use { fos ->
+                                            totalUnzippedBytes += copyLimited(zis, fos, remaining)
+                                        }
+                                    }
                                 }
                             }
                         }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
                     }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
                 }
-            }
 
-            if (!stagedDbFile.exists() || stagedDbFile.length() == 0L) {
-                return@withContext Result.failure(IllegalStateException("备份数据库解压失败"))
-            }
-
-            // Read all tables safely from staged SQLite DB
-            val dump = readDatabaseDump(stagedDbFile)
-
-            // Lock vault & reset device-bound biometric wrap key before replacing data
-            vaultManager.lock()
-            LocalBiometricKeyWrapper.clearWrapKey()
-
-            // Atomically replace all Room tables preserving original primary keys & foreign keys
-            database.withTransaction {
-                database.studySessionDao().deleteAllSessions()
-                database.subjectDao().deleteAllSubjects()
-                database.subjectDao().deleteAllGroups()
-                database.todayDao().deleteAllGoals()
-                database.todayDao().deleteAllTodos()
-                database.todayDao().deleteAllReviews()
-                database.todayDao().deleteAllNotes()
-                database.calendarReviewDao().deleteAllPhotos()
-                database.calendarReviewDao().deleteAllDailyPhotos()
-                database.calendarReviewDao().deleteAllStuckPoints()
-                database.calendarReviewDao().deleteAllWeeklyReviews()
-                database.resourceDao().deleteAllItems()
-                database.resourceDao().deleteAllFolders()
-
-                if (dump.goals.isNotEmpty()) database.todayDao().insertGoals(dump.goals)
-                if (dump.groups.isNotEmpty()) database.subjectDao().insertGroups(dump.groups)
-                if (dump.subjects.isNotEmpty()) database.subjectDao().insertSubjects(dump.subjects)
-                if (dump.sessions.isNotEmpty()) database.studySessionDao().insertSessions(dump.sessions)
-                if (dump.todos.isNotEmpty()) database.todayDao().insertTodos(dump.todos)
-                if (dump.photos.isNotEmpty()) database.calendarReviewDao().insertPhotos(dump.photos)
-                if (dump.notes.isNotEmpty()) database.todayDao().insertNotes(dump.notes)
-                if (dump.dailyPhotos.isNotEmpty()) database.calendarReviewDao().insertDailyPhotos(dump.dailyPhotos)
-                if (dump.dailyReviews.isNotEmpty()) database.todayDao().upsertReviews(dump.dailyReviews)
-                if (dump.stuckPoints.isNotEmpty()) database.calendarReviewDao().insertStuckPoints(dump.stuckPoints)
-                if (dump.weeklyReviews.isNotEmpty()) database.calendarReviewDao().upsertWeeklyReviews(dump.weeklyReviews)
-                if (dump.resourceFolders.isNotEmpty()) database.resourceDao().insertFolders(dump.resourceFolders)
-                if (dump.resourceItems.isNotEmpty()) database.resourceDao().insertItems(dump.resourceItems)
-            }
-
-            // Replace local private photo & resource files cleanly
-            LocalPhotoManager.clearAllPhotoFiles(context)
-            val targetPhotosDir = LocalPhotoManager.photosDir(context)
-            val restoredPhotos = stagedPhotosDir.listFiles()?.filter { it.isFile }.orEmpty()
-            restoredPhotos.forEach { src ->
-                src.copyTo(File(targetPhotosDir, src.name), overwrite = true)
-            }
-
-            LocalResourceManager.clearAllResourceFiles(context)
-            val targetResourcesDir = LocalResourceManager.resourcesDir(context)
-            val restoredResources = stagedResourcesDir.listFiles()?.filter { it.isFile }.orEmpty()
-            restoredResources.forEach { src ->
-                src.copyTo(File(targetResourcesDir, src.name), overwrite = true)
-            }
-
-            // Restore DataStore preferences (including cross-device vault salt & verifier)
-            var restoredHasVault = false
-            var restoredEveningEnabled = false
-            var restoredEveningHour = 22
-            var restoredEveningMinute = 0
-            var restoredAutoLockSeconds = 180
-            val pObj = prefsJsonText?.let { JSONObject(it) }
-            context.luobiDataStore.edit { prefs ->
-                prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED)
-                prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
-                if (pObj != null) {
-                    restoredEveningEnabled = pObj.optBoolean("eveningReviewEnabled", false)
-                    restoredEveningHour = pObj.optInt("eveningReviewHour", 22).coerceIn(0, 23)
-                    restoredEveningMinute = pObj.optInt("eveningReviewMinute", 0).coerceIn(0, 59)
-                    restoredAutoLockSeconds = pObj.optInt("vaultAutoLockSeconds", 180).coerceAtLeast(0)
-                    prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] = restoredEveningEnabled
-                    prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] = restoredEveningHour
-                    prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] = restoredEveningMinute
-                    prefs[LuoBiPrefKeys.HAPTICS_ENABLED] = pObj.optBoolean("hapticsEnabled", true)
-                    prefs[LuoBiPrefKeys.BACKUP_REMINDER_ENABLED] = pObj.optBoolean("backupReminderEnabled", true)
-                    prefs[LuoBiPrefKeys.LAST_REVIEW_TEMPLATE] = pObj.optString("lastReviewTemplate", "general")
-                    if (pObj.has("selectedSubjectId")) {
-                        prefs[LuoBiPrefKeys.SELECTED_SUBJECT_ID] = pObj.optLong("selectedSubjectId")
-                    } else {
-                        prefs.remove(LuoBiPrefKeys.SELECTED_SUBJECT_ID)
-                    }
-                    prefs[LuoBiPrefKeys.DAILY_GOAL_MINUTES] = pObj.optInt("dailyGoalMinutes", 240)
-                    prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] = pObj.optLong("firstThingDoneEpochDay", -1L)
-                    prefs[LuoBiPrefKeys.GOAL_MOTTO] = pObj.optString("goalMotto", "静水流深，一日一进")
-                    prefs[LuoBiPrefKeys.NOTIFICATION_GUIDE_DISMISSED] = pObj.optBoolean("notificationGuideDismissed", false)
-                    prefs[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] = restoredAutoLockSeconds
-                    val salt = pObj.optString("vaultSaltB64", "")
-                    val verifier = pObj.optString("vaultVerifierB64", "")
-                    if (salt.isNotBlank() && verifier.isNotBlank()) {
-                        prefs[LuoBiPrefKeys.VAULT_SALT_B64] = salt
-                        prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] = verifier
-                        restoredHasVault = true
-                    } else {
-                        prefs.remove(LuoBiPrefKeys.VAULT_SALT_B64)
-                        prefs.remove(LuoBiPrefKeys.VAULT_VERIFIER_B64)
-                    }
-                    val goalBg = pObj.optString("goalBgPhotoPath", "")
-                    if (goalBg.isNotBlank()) {
-                        prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH] = goalBg
-                    } else {
-                        prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
-                    }
-                    prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = pObj.optInt("goalBgScrimLevel", 1).coerceIn(0, 2)
-                    prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] = pObj.optString("goalPosterRatio", "3:4")
+                if (!stagedDbFile.exists() || stagedDbFile.length() == 0L) {
+                    return@withContext Result.failure(IllegalStateException("备份数据库解压失败"))
                 }
-                prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
-                prefs[LuoBiPrefKeys.LAST_BACKUP_MILLIS] = inspect.exportedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+
+                // 预先解析数据库与偏好 JSON，确认全部完好后再改动现网数据
+                val dump = readDatabaseDump(stagedDbFile)
+                val pObj = prefsJsonText?.let { JSONObject(it) }
+                val restoredPhotoCount = newPhotosDir.listFiles()?.count { it.isFile } ?: 0
+                val restoredResourceCount = newResourcesDir.listFiles()?.count { it.isFile } ?: 0
+
+                // 停止运行中计时器、清空私密锁与本机生物识别包装键
+                onBeforeRestore()
+                vaultManager.lock()
+                LocalBiometricKeyWrapper.clearWrapKey()
+
+                // 先用同级目录原子 rename 切换文件并保留 .bak，若后续 DB 或 DataStore 失败可完整回滚
+                val livePhotosDir = LocalPhotoManager.photosDir(context)
+                val liveResourcesDir = LocalResourceManager.resourcesDir(context)
+                if (!swapDirWithBackup(livePhotosDir, newPhotosDir, bakPhotosDir)) {
+                    throw IllegalStateException("照片目录切换失败，已中止恢复")
+                }
+                photosSwapped = true
+                if (!swapDirWithBackup(liveResourcesDir, newResourcesDir, bakResourcesDir)) {
+                    throw IllegalStateException("资料文件目录切换失败，已中止恢复")
+                }
+                resourcesSwapped = true
+
+                // 单事务按原 ID 覆盖全部 Room 表（保留原主键与关联）
+                database.withTransaction {
+                    database.studySessionDao().deleteAllSessions()
+                    database.subjectDao().deleteAllSubjects()
+                    database.subjectDao().deleteAllGroups()
+                    database.todayDao().deleteAllGoals()
+                    database.todayDao().deleteAllTodos()
+                    database.todayDao().deleteAllReviews()
+                    database.todayDao().deleteAllNotes()
+                    database.calendarReviewDao().deleteAllPhotos()
+                    database.calendarReviewDao().deleteAllDailyPhotos()
+                    database.calendarReviewDao().deleteAllStuckPoints()
+                    database.calendarReviewDao().deleteAllWeeklyReviews()
+                    database.resourceDao().deleteAllItems()
+                    database.resourceDao().deleteAllFolders()
+
+                    if (dump.goals.isNotEmpty()) database.todayDao().insertGoals(dump.goals)
+                    if (dump.groups.isNotEmpty()) database.subjectDao().insertGroups(dump.groups)
+                    if (dump.subjects.isNotEmpty()) database.subjectDao().insertSubjects(dump.subjects)
+                    if (dump.sessions.isNotEmpty()) database.studySessionDao().insertSessions(dump.sessions)
+                    if (dump.todos.isNotEmpty()) database.todayDao().insertTodos(dump.todos)
+                    if (dump.photos.isNotEmpty()) database.calendarReviewDao().insertPhotos(dump.photos)
+                    if (dump.notes.isNotEmpty()) database.todayDao().insertNotes(dump.notes)
+                    if (dump.dailyPhotos.isNotEmpty()) database.calendarReviewDao().insertDailyPhotos(dump.dailyPhotos)
+                    if (dump.dailyReviews.isNotEmpty()) database.todayDao().upsertReviews(dump.dailyReviews)
+                    if (dump.stuckPoints.isNotEmpty()) database.calendarReviewDao().insertStuckPoints(dump.stuckPoints)
+                    if (dump.weeklyReviews.isNotEmpty()) database.calendarReviewDao().upsertWeeklyReviews(dump.weeklyReviews)
+                    if (dump.resourceFolders.isNotEmpty()) database.resourceDao().insertFolders(dump.resourceFolders)
+                    if (dump.resourceItems.isNotEmpty()) database.resourceDao().insertItems(dump.resourceItems)
+                }
+
+                // Restore DataStore preferences (including cross-device vault salt & verifier)
+                var restoredHasVault = false
+                var restoredEveningEnabled = false
+                var restoredEveningHour = 22
+                var restoredEveningMinute = 0
+                var restoredAutoLockSeconds = 180
+                context.luobiDataStore.edit { prefs ->
+                    prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED)
+                    prefs.remove(LuoBiPrefKeys.VAULT_BIOMETRIC_WRAPPED_KEY)
+                    if (pObj != null) {
+                        restoredEveningEnabled = pObj.optBoolean("eveningReviewEnabled", false)
+                        restoredEveningHour = pObj.optInt("eveningReviewHour", 22).coerceIn(0, 23)
+                        restoredEveningMinute = pObj.optInt("eveningReviewMinute", 0).coerceIn(0, 59)
+                        restoredAutoLockSeconds = pObj.optInt("vaultAutoLockSeconds", 180).coerceAtLeast(0)
+                        prefs[LuoBiPrefKeys.EVENING_REVIEW_ENABLED] = restoredEveningEnabled
+                        prefs[LuoBiPrefKeys.EVENING_REVIEW_HOUR] = restoredEveningHour
+                        prefs[LuoBiPrefKeys.EVENING_REVIEW_MINUTE] = restoredEveningMinute
+                        prefs[LuoBiPrefKeys.HAPTICS_ENABLED] = pObj.optBoolean("hapticsEnabled", true)
+                        prefs[LuoBiPrefKeys.BACKUP_REMINDER_ENABLED] = pObj.optBoolean("backupReminderEnabled", true)
+                        prefs[LuoBiPrefKeys.LAST_REVIEW_TEMPLATE] = pObj.optString("lastReviewTemplate", "general")
+                        if (pObj.has("selectedSubjectId")) {
+                            prefs[LuoBiPrefKeys.SELECTED_SUBJECT_ID] = pObj.optLong("selectedSubjectId")
+                        } else {
+                            prefs.remove(LuoBiPrefKeys.SELECTED_SUBJECT_ID)
+                        }
+                        prefs[LuoBiPrefKeys.DAILY_GOAL_MINUTES] = pObj.optInt("dailyGoalMinutes", 240)
+                        prefs[LuoBiPrefKeys.FIRST_THING_DONE_EPOCH_DAY] = pObj.optLong("firstThingDoneEpochDay", -1L)
+                        prefs[LuoBiPrefKeys.GOAL_MOTTO] = pObj.optString("goalMotto", "静水流深，一日一进")
+                        prefs[LuoBiPrefKeys.NOTIFICATION_GUIDE_DISMISSED] = pObj.optBoolean("notificationGuideDismissed", false)
+                        prefs[LuoBiPrefKeys.VAULT_AUTO_LOCK_SECONDS] = restoredAutoLockSeconds
+                        val salt = pObj.optString("vaultSaltB64", "")
+                        val verifier = pObj.optString("vaultVerifierB64", "")
+                        if (salt.isNotBlank() && verifier.isNotBlank()) {
+                            prefs[LuoBiPrefKeys.VAULT_SALT_B64] = salt
+                            prefs[LuoBiPrefKeys.VAULT_VERIFIER_B64] = verifier
+                            restoredHasVault = true
+                        } else {
+                            prefs.remove(LuoBiPrefKeys.VAULT_SALT_B64)
+                            prefs.remove(LuoBiPrefKeys.VAULT_VERIFIER_B64)
+                        }
+                        val goalBg = pObj.optString("goalBgPhotoPath", "")
+                        if (goalBg.isNotBlank()) {
+                            prefs[LuoBiPrefKeys.GOAL_BG_PHOTO_PATH] = goalBg
+                        } else {
+                            prefs.remove(LuoBiPrefKeys.GOAL_BG_PHOTO_PATH)
+                        }
+                        prefs[LuoBiPrefKeys.GOAL_BG_SCRIM_LEVEL] = pObj.optInt("goalBgScrimLevel", 1).coerceIn(0, 2)
+                        prefs[LuoBiPrefKeys.GOAL_POSTER_RATIO] = pObj.optString("goalPosterRatio", "3:4")
+                    }
+                    prefs[LuoBiPrefKeys.VAULT_BIOMETRIC_ENABLED] = false
+                    prefs[LuoBiPrefKeys.LAST_BACKUP_MILLIS] = inspect.exportedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                }
+
+                // 同步恢复后的自动上锁时长与晚间复盘本地定时提醒
+                vaultManager.updateAutoLockSeconds(restoredAutoLockSeconds)
+                EveningReviewReminderScheduler.schedule(
+                    context = context,
+                    enabled = restoredEveningEnabled,
+                    hour = restoredEveningHour,
+                    minute = restoredEveningMinute,
+                )
+
+                // 全部成功后清理回滚备份目录
+                bakPhotosDir.deleteRecursively()
+                bakResourcesDir.deleteRecursively()
+
+                Result.success(
+                    RestoreSummary(
+                        restoredAtMillis = System.currentTimeMillis(),
+                        hasVaultPassphrase = restoredHasVault,
+                        sessionCount = dump.sessions.size,
+                        todoCount = dump.todos.size,
+                        photoFileCount = restoredPhotoCount,
+                        resourceItemCount = dump.resourceItems.size,
+                        resourceFileCount = restoredResourceCount,
+                    ),
+                )
+            } catch (e: Exception) {
+                if (resourcesSwapped) {
+                    rollbackDirSwap(LocalResourceManager.resourcesDir(context), bakResourcesDir)
+                }
+                if (photosSwapped) {
+                    rollbackDirSwap(LocalPhotoManager.photosDir(context), bakPhotosDir)
+                }
+                Result.failure(e)
+            } finally {
+                stagingDir.deleteRecursively()
+                newPhotosDir.deleteRecursively()
+                newResourcesDir.deleteRecursively()
             }
+        }
+    }
 
-            // 同步恢复后的自动上锁时长与晚间复盘本地定时提醒，确保换机还原后闹钟立刻生效
-            vaultManager.updateAutoLockSeconds(restoredAutoLockSeconds)
-            EveningReviewReminderScheduler.schedule(
-                context = context,
-                enabled = restoredEveningEnabled,
-                hour = restoredEveningHour,
-                minute = restoredEveningMinute,
-            )
+    private fun swapDirWithBackup(liveDir: File, newDir: File, backupDir: File): Boolean {
+        if (backupDir.exists()) backupDir.deleteRecursively()
+        if (liveDir.exists() && !liveDir.renameTo(backupDir)) {
+            return false
+        }
+        if (!newDir.renameTo(liveDir)) {
+            if (backupDir.exists()) backupDir.renameTo(liveDir)
+            return false
+        }
+        return true
+    }
 
-            Result.success(
-                RestoreSummary(
-                    restoredAtMillis = System.currentTimeMillis(),
-                    hasVaultPassphrase = restoredHasVault,
-                    sessionCount = dump.sessions.size,
-                    todoCount = dump.todos.size,
-                    photoFileCount = restoredPhotos.size,
-                    resourceItemCount = dump.resourceItems.size,
-                    resourceFileCount = restoredResources.size,
-                ),
-            )
-        } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            stagingDir.deleteRecursively()
+    private fun rollbackDirSwap(liveDir: File, backupDir: File) {
+        if (!backupDir.exists()) return
+        runCatching {
+            if (liveDir.exists()) liveDir.deleteRecursively()
+            backupDir.renameTo(liveDir)
         }
     }
 

@@ -24,8 +24,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,8 +119,8 @@ fun PhotoAttachmentPickerSection(
 
     var cameraHint by remember { mutableStateOf<String?>(null) }
     var isImporting by remember { mutableStateOf(false) }
-    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Android 15 系统 Photo Picker（免多余相册存储权限）
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -136,50 +141,44 @@ fun PhotoAttachmentPickerSection(
         }
     }
 
-    // FileProvider 拍照回传
+    // FileProvider 拍照回传（使用 rememberSaveable 持久化临时路径与 URI，防 Activity 重建丢图）
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
-        val file = pendingCameraFile
-        val uri = pendingCameraUri
-        pendingCameraFile = null
-        pendingCameraUri = null
+        val file = pendingCameraFilePath?.let { File(it) }
+        val uri = pendingCameraUriString?.let { Uri.parse(it) }
+        pendingCameraFilePath = null
+        pendingCameraUriString = null
         if (success && uri != null) {
             scope.launch {
                 isImporting = true
                 val imported = onImportPhotos(listOf(uri))
-                LocalPhotoManager.deleteTempCameraFile(file)
+                withContext(Dispatchers.IO) { LocalPhotoManager.deleteTempCameraFile(file) }
                 isImporting = false
                 if (imported.isNotEmpty()) {
                     cameraHint = null
                     onPhotosAdded(imported)
                 }
             }
-        } else {
-            LocalPhotoManager.deleteTempCameraFile(file)
+        } else if (file != null) {
+            scope.launch(Dispatchers.IO) { LocalPhotoManager.deleteTempCameraFile(file) }
         }
     }
 
     fun launchCameraSafely() {
         try {
             val (tmpFile, uri) = LocalPhotoManager.createTempCameraCapture(context)
-            pendingCameraFile = tmpFile
-            pendingCameraUri = uri
+            pendingCameraFilePath = tmpFile.absolutePath
+            pendingCameraUriString = uri.toString()
             takePictureLauncher.launch(uri)
         } catch (_: Exception) {
+            val stale = pendingCameraFilePath?.let { File(it) }
+            pendingCameraFilePath = null
+            pendingCameraUriString = null
+            if (stale != null) {
+                scope.launch(Dispatchers.IO) { LocalPhotoManager.deleteTempCameraFile(stale) }
+            }
             cameraHint = "无法唤起系统相机，你可以直接使用「相册选图」。"
-        }
-    }
-
-    // 按需请求相机权限，拒绝时温和提示不崩溃
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            cameraHint = null
-            launchCameraSafely()
-        } else {
-            cameraHint = "未开启相机权限，你仍可直接点击「相册选图」添加错题或笔记照片。"
         }
     }
 
@@ -247,15 +246,8 @@ fun PhotoAttachmentPickerSection(
                 modifier = Modifier
                     .weight(1f)
                     .luobiPressFeedback(enabled = canAddMore) {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.CAMERA,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
-                            launchCameraSafely()
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
+                        cameraHint = null
+                        launchCameraSafely()
                     },
                 shape = RoundedCornerShape(12.dp),
                 color = LuoBiColors.CardIvory,
@@ -923,12 +915,19 @@ fun AllTodosScreen(
     val todayEpoch = today.toEpochDay()
     val tomorrowEpoch = today.plusDays(1).toEpochDay()
 
+    // 单趟 O(N) 分组，消除此前多次 filter + List.contains 引起的 O(N²) 复杂度
     val sections = remember(filteredTodos, todayEpoch, tomorrowEpoch) {
-        val overdue = filteredTodos.filter { !it.isDone && it.dateEpochDay < todayEpoch }
-        val todayList = filteredTodos.filter { it.dateEpochDay == todayEpoch }
-        val tomorrowList = filteredTodos.filter { it.dateEpochDay == tomorrowEpoch }
-        val otherFutureOrPastDone = filteredTodos.filter {
-            it !in overdue && it !in todayList && it !in tomorrowList
+        val overdue = ArrayList<TodoEntity>()
+        val todayList = ArrayList<TodoEntity>()
+        val tomorrowList = ArrayList<TodoEntity>()
+        val otherFutureOrPastDone = ArrayList<TodoEntity>()
+        for (todo in filteredTodos) {
+            when {
+                !todo.isDone && todo.dateEpochDay < todayEpoch -> overdue += todo
+                todo.dateEpochDay == todayEpoch -> todayList += todo
+                todo.dateEpochDay == tomorrowEpoch -> tomorrowList += todo
+                else -> otherFutureOrPastDone += todo
+            }
         }
         buildList {
             if (overdue.isNotEmpty()) add("待顺延 · 往日未完成" to overdue)
@@ -937,6 +936,7 @@ fun AllTodosScreen(
             if (otherFutureOrPastDone.isNotEmpty()) add("其他日期" to otherFutureOrPastDone)
         }
     }
+    val undoneCount = remember(allTodos) { allTodos.count { !it.isDone } }
 
     fun showToast(msg: String) {
         scope.launch {
@@ -975,7 +975,6 @@ fun AllTodosScreen(
                             style = MaterialTheme.typography.titleLarge,
                             color = LuoBiColors.InkPrimary,
                         )
-                        val undoneCount = allTodos.count { !it.isDone }
                         Text(
                             text = "未完成 $undoneCount 条 · 共 ${allTodos.size} 条",
                             style = MaterialTheme.typography.labelSmall.tabular(),
@@ -1113,63 +1112,77 @@ fun AllTodosScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 26.dp),
             ) {
                 if (sections.isEmpty()) {
-                    Spacer(modifier = Modifier.height(28.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = LuoBiColors.CardIvory,
-                        border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 22.dp, vertical = 30.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    item(key = "empty_todos", contentType = "empty") {
+                        Spacer(modifier = Modifier.height(28.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = LuoBiColors.CardIvory,
+                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
                         ) {
-                            LuoBiEmptyIllustration(
-                                kind = EmptyIllustrationKind.DESK_NOTEBOOK,
-                                modifier = Modifier.size(84.dp),
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "当前筛选下暂无待办",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = LuoBiColors.InkPrimary,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "点击右上角「新建待办」，可附多行备注与错题照片。",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LuoBiColors.InkSecondary,
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 22.dp, vertical = 30.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                LuoBiEmptyIllustration(
+                                    kind = EmptyIllustrationKind.DESK_NOTEBOOK,
+                                    modifier = Modifier.size(84.dp),
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "当前筛选下暂无待办",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = LuoBiColors.InkPrimary,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "点击右上角「新建待办」，可附多行备注与错题照片。",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LuoBiColors.InkSecondary,
+                                )
+                            }
                         }
                     }
                 } else {
                     sections.forEach { (sectionTitle, list) ->
                         val isOverdueHeader = sectionTitle.startsWith("待顺延")
-                        Text(
-                            text = sectionTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (isOverdueHeader) LuoBiColors.StampVermilion else LuoBiColors.InkSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(vertical = 6.dp),
-                        )
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = LuoBiColors.CardIvory,
-                            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                                list.forEachIndexed { idx, todo ->
-                                    val photos = photosByTodoId[todo.id].orEmpty()
+                        item(key = "header_$sectionTitle", contentType = "section_header") {
+                            Text(
+                                text = sectionTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isOverdueHeader) LuoBiColors.StampVermilion else LuoBiColors.InkSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+                            )
+                        }
+                        itemsIndexed(
+                            items = list,
+                            key = { _, todo -> todo.id },
+                            contentType = { _, _ -> "todo_row" },
+                        ) { idx, todo ->
+                            val photos = photosByTodoId[todo.id].orEmpty()
+                            val shape = when {
+                                list.size == 1 -> RoundedCornerShape(18.dp)
+                                idx == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                                idx == list.lastIndex -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
+                                else -> RoundedCornerShape(0.dp)
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = shape,
+                                color = LuoBiColors.CardIvory,
+                                border = BorderStroke(0.6.dp, LuoBiColors.DividerStroke.copy(alpha = 0.75f)),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
                                     CalendarTodoItemRow(
                                         todo = todo,
                                         subject = todo.subjectId?.let { allSubjectsMap[it] },
@@ -1213,16 +1226,14 @@ fun AllTodosScreen(
                                             onOpenPhotoViewer(photos.map { it.relativePath }, photoIdx, null)
                                         },
                                     )
-                                    if (idx < list.lastIndex) {
-                                        HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.6f))
-                                    }
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
+                        item(key = "spacer_$sectionTitle", contentType = "spacer") {
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(26.dp))
             }
         }
 

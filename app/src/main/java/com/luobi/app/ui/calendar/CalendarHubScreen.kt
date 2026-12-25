@@ -31,7 +31,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.luobi.app.ui.components.LocalTodayDate
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,8 +110,10 @@ fun CalendarHubScreen(
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val activeSubTabState = remember { mutableStateOf(CalendarSubTab.SCHEDULE) }
-    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
+    val today = LocalTodayDate.current
+    val activeSubTabState = rememberSaveable { mutableStateOf(CalendarSubTab.SCHEDULE) }
+    var selectedDateEpochDay by rememberSaveable { mutableStateOf(today.toEpochDay()) }
+    val selectedDate = LocalDate.ofEpochDay(selectedDateEpochDay)
     val unresolvedCount = remember(allStuckPoints) { allStuckPoints.count { !it.isResolved } }
 
     fun showToast(message: String) {
@@ -200,7 +204,7 @@ fun CalendarHubScreen(
                 when (subTab) {
                     CalendarSubTab.SCHEDULE -> CalendarScheduleTab(
                         selectedDate = selectedDate,
-                        onSelectDate = { selectedDate = it },
+                        onSelectDate = { selectedDateEpochDay = it.toEpochDay() },
                         allSubjectsMap = allSubjectsMap,
                         allSessions = allSessions,
                         allTodos = allTodos,
@@ -212,7 +216,7 @@ fun CalendarHubScreen(
                         onToggleTodoDone = onToggleTodoDone,
                         onDeferTodo = { todo, target ->
                             onDeferTodo(todo, target)
-                            val targetName = if (target == LocalDate.now()) "今天" else "明天"
+                            val targetName = if (target == today) "今天" else "明天"
                             showToast("已顺延至$targetName")
                         },
                         onDeleteTodo = { todo ->
@@ -315,7 +319,7 @@ fun CalendarHubScreen(
                             }
                         },
                         onJumpToSourceDate = { date ->
-                            selectedDate = date
+                            selectedDateEpochDay = date.toEpochDay()
                             activeSubTabState.value = CalendarSubTab.SCHEDULE
                         },
                         onDeleteStuckPoint = { item ->

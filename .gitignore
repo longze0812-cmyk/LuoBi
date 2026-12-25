@@ -16,6 +16,7 @@
 *.class
 *.keystore
 *.jks
+/keystore.properties
 
 # Large review screenshots (keep 00_验收说明.md if desired)
 /review_screenshots/**/*.png

@@ -81,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.luobi.app.LuoBiApplication
 import com.luobi.app.data.local.LocalResourceManager
 import com.luobi.app.data.local.ResourceItemEntity
 import com.luobi.app.ui.motion.luobiPressFeedback
@@ -169,18 +170,35 @@ fun PdfViewerScreen(
         isLoading = true
         loadError = null
         withContext(Dispatchers.IO) {
+            var openedFd: ParcelFileDescriptor? = null
+            var openedPdf: PdfRenderer? = null
             try {
                 val file = LocalResourceManager.resolveFile(context, item.localRelativePath)
                 if (!file.exists()) {
                     loadError = "未找到本地 PDF 文件，请重新导入。"
                 } else {
                     val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    openedFd = fd
                     val pdf = PdfRenderer(fd)
-                    pfd = fd
-                    renderer = pdf
-                    pageCount = pdf.pageCount
+                    openedPdf = pdf
+                    val attached = renderMutex.withLock {
+                        if (isRendererClosed.get()) {
+                            false
+                        } else {
+                            pfd = fd
+                            renderer = pdf
+                            pageCount = pdf.pageCount
+                            true
+                        }
+                    }
+                    if (!attached) {
+                        runCatching { pdf.close() }
+                        runCatching { fd.close() }
+                    }
                 }
             } catch (_: Exception) {
+                runCatching { openedPdf?.close() }
+                runCatching { openedFd?.close() }
                 loadError = "无法解析此 PDF 文件（可能已加密或损坏），请尝试用外部软件打开。"
             } finally {
                 isLoading = false
@@ -196,24 +214,26 @@ fun PdfViewerScreen(
             val closingPfd = pfd
             renderer = null
             pfd = null
-            // 在 IO 线程持锁释放，避免大图渲染期间用户点返回时阻塞主线程
-            CoroutineScope(Dispatchers.IO).launch {
-                renderMutex.withLock {
-                    try {
-                        closingRenderer?.close()
-                    } catch (_: Exception) {
-                    }
-                    try {
-                        closingPfd?.close()
-                    } catch (_: Exception) {
+            val cleanupScope = (context.applicationContext as? LuoBiApplication)?.applicationScope
+            if (cleanupScope != null) {
+                cleanupScope.launch(Dispatchers.IO) {
+                    renderMutex.withLock {
+                        runCatching { closingRenderer?.close() }
+                        runCatching { closingPfd?.close() }
                     }
                 }
+            } else {
+                runCatching { closingRenderer?.close() }
+                runCatching { closingPfd?.close() }
             }
         }
     }
 
     val currentPageIndex by remember {
         derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) }
+    }
+    val isScrollEnabled by remember {
+        derivedStateOf { zoomScale <= 1.05f }
     }
 
     Box(
@@ -383,7 +403,7 @@ fun PdfViewerScreen(
                     renderer != null && pageCount > 0 -> {
                         LazyColumn(
                             state = listState,
-                            userScrollEnabled = zoomScale <= 1.05f,
+                            userScrollEnabled = isScrollEnabled,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
@@ -619,10 +639,11 @@ private fun PdfPageTile(
                             Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         } catch (_: OutOfMemoryError) {
                             cache.evictAll()
+                            // PdfRenderer.Page.render 仅支持 ARGB_8888，OOM 时必须缩小尺寸而非改用 RGB_565
                             Bitmap.createBitmap(
-                                (w * 0.65f).roundToInt().coerceAtLeast(240),
-                                (h * 0.65f).roundToInt().coerceAtLeast(200),
-                                Bitmap.Config.RGB_565,
+                                (w * 0.55f).roundToInt().coerceAtLeast(240),
+                                (h * 0.55f).roundToInt().coerceAtLeast(200),
+                                Bitmap.Config.ARGB_8888,
                             )
                         }
                         bmp.eraseColor(AndroidColor.WHITE)
@@ -630,7 +651,7 @@ private fun PdfPageTile(
                         cache.put(pageIndex, bmp)
                         bmp to ratio
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     null
                 }
             }

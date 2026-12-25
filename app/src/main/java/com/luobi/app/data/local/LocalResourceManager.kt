@@ -214,22 +214,110 @@ object LocalResourceManager {
             }
 
             try {
-                var documentXmlBytes: ByteArray? = null
+                val paragraphs = mutableListOf<DocxParagraph>()
+                var truncated = false
+                var foundDocumentXml = false
+
                 ZipInputStream(FileInputStream(file)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         if (entry.name == "word/document.xml") {
-                            val out = ByteArrayOutputStream()
-                            val buf = ByteArray(8192)
-                            var total = 0
-                            while (true) {
-                                val read = zis.read(buf)
-                                if (read <= 0) break
-                                total += read
-                                if (total > MAX_DOCX_XML_BYTES) break
-                                out.write(buf, 0, read)
+                            foundDocumentXml = true
+                            // 流式解析，避免 >2MB 的 .docx 在硬截断后破坏 XML 结构导致解析报错
+                            val boundedInput = object : java.io.InputStream() {
+                                private var remaining = MAX_DOCX_XML_BYTES
+                                var limitReached = false
+                                override fun read(): Int {
+                                    if (remaining <= 0) {
+                                        limitReached = true
+                                        return -1
+                                    }
+                                    val b = zis.read()
+                                    if (b >= 0) remaining--
+                                    return b
+                                }
+                                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                    if (remaining <= 0) {
+                                        limitReached = true
+                                        return -1
+                                    }
+                                    val toRead = minOf(len, remaining)
+                                    val n = zis.read(b, off, toRead)
+                                    if (n > 0) remaining -= n
+                                    return n
+                                }
                             }
-                            documentXmlBytes = out.toByteArray()
+                            val parser = Xml.newPullParser()
+                            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                            parser.setInput(boundedInput, "UTF-8")
+
+                            var inParagraph = false
+                            var isHeading = false
+                            val currentPara = StringBuilder()
+
+                            try {
+                                var event = parser.eventType
+                                while (event != XmlPullParser.END_DOCUMENT) {
+                                    when (event) {
+                                        XmlPullParser.START_TAG -> {
+                                            val tag = parser.name
+                                            when (tag) {
+                                                "w:p", "p" -> {
+                                                    inParagraph = true
+                                                    isHeading = false
+                                                    currentPara.setLength(0)
+                                                }
+                                                "w:pStyle", "pStyle" -> {
+                                                    if (inParagraph) {
+                                                        val styleVal = parser.getAttributeValue(null, "w:val")
+                                                            ?: parser.getAttributeValue(null, "val")
+                                                            ?: ""
+                                                        if (styleVal.contains("Heading", ignoreCase = true) ||
+                                                            styleVal.contains("Title", ignoreCase = true) ||
+                                                            styleVal.contains("标题")
+                                                        ) {
+                                                            isHeading = true
+                                                        }
+                                                    }
+                                                }
+                                                "w:t", "t" -> {
+                                                    if (inParagraph) {
+                                                        currentPara.append(parser.nextText())
+                                                    }
+                                                }
+                                                "w:tab", "tab" -> {
+                                                    if (inParagraph) currentPara.append("    ")
+                                                }
+                                                "w:br", "br", "w:cr", "cr" -> {
+                                                    if (inParagraph) currentPara.append("\n")
+                                                }
+                                            }
+                                        }
+                                        XmlPullParser.END_TAG -> {
+                                            val tag = parser.name
+                                            if ((tag == "w:p" || tag == "p") && inParagraph) {
+                                                val line = currentPara.toString().trim()
+                                                if (line.isNotEmpty()) {
+                                                    if (paragraphs.size >= MAX_PREVIEW_PARAGRAPHS) {
+                                                        truncated = true
+                                                        break
+                                                    }
+                                                    paragraphs += DocxParagraph(text = line, isHeading = isHeading)
+                                                }
+                                                inParagraph = false
+                                            }
+                                        }
+                                    }
+                                    event = parser.next()
+                                }
+                            } catch (e: Exception) {
+                                if (boundedInput.limitReached && paragraphs.isNotEmpty()) {
+                                    truncated = true
+                                } else {
+                                    throw e
+                                }
+                            }
+                            if (boundedInput.limitReached) truncated = true
                             break
                         }
                         zis.closeEntry()
@@ -237,72 +325,8 @@ object LocalResourceManager {
                     }
                 }
 
-                val xmlBytes = documentXmlBytes
-                    ?: return@withContext DocxPreviewResult(errorMessage = "文档内未发现标准正文结构，建议使用外部软件打开。")
-
-                val paragraphs = mutableListOf<DocxParagraph>()
-                var truncated = false
-                val parser = Xml.newPullParser()
-                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                parser.setInput(xmlBytes.inputStream(), "UTF-8")
-
-                var inParagraph = false
-                var isHeading = false
-                val currentPara = StringBuilder()
-
-                var event = parser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    when (event) {
-                        XmlPullParser.START_TAG -> {
-                            val tag = parser.name
-                            when (tag) {
-                                "w:p", "p" -> {
-                                    inParagraph = true
-                                    isHeading = false
-                                    currentPara.setLength(0)
-                                }
-                                "w:pStyle", "pStyle" -> {
-                                    if (inParagraph) {
-                                        val styleVal = parser.getAttributeValue(null, "w:val")
-                                            ?: parser.getAttributeValue(null, "val")
-                                            ?: ""
-                                        if (styleVal.contains("Heading", ignoreCase = true) ||
-                                            styleVal.contains("Title", ignoreCase = true) ||
-                                            styleVal.contains("标题")
-                                        ) {
-                                            isHeading = true
-                                        }
-                                    }
-                                }
-                                "w:t", "t" -> {
-                                    if (inParagraph) {
-                                        currentPara.append(parser.nextText())
-                                    }
-                                }
-                                "w:tab", "tab" -> {
-                                    if (inParagraph) currentPara.append("    ")
-                                }
-                                "w:br", "br", "w:cr", "cr" -> {
-                                    if (inParagraph) currentPara.append("\n")
-                                }
-                            }
-                        }
-                        XmlPullParser.END_TAG -> {
-                            val tag = parser.name
-                            if ((tag == "w:p" || tag == "p") && inParagraph) {
-                                val line = currentPara.toString().trim()
-                                if (line.isNotEmpty()) {
-                                    if (paragraphs.size >= MAX_PREVIEW_PARAGRAPHS) {
-                                        truncated = true
-                                        break
-                                    }
-                                    paragraphs += DocxParagraph(text = line, isHeading = isHeading)
-                                }
-                                inParagraph = false
-                            }
-                        }
-                    }
-                    event = parser.next()
+                if (!foundDocumentXml) {
+                    return@withContext DocxPreviewResult(errorMessage = "文档内未发现标准正文结构，建议使用外部软件打开。")
                 }
 
                 val totalChars = paragraphs.sumOf { it.text.length }
@@ -333,7 +357,8 @@ object LocalResourceManager {
         if (relativePath.isBlank()) return
         try {
             val file = resolveFile(context, relativePath)
-            if (file.exists() && file.canonicalPath.startsWith(resourcesDir(context).canonicalPath)) {
+            val basePrefix = resourcesDir(context).canonicalPath + File.separator
+            if (file.exists() && file.canonicalPath.startsWith(basePrefix)) {
                 file.delete()
             }
         } catch (_: Exception) {
@@ -391,124 +416,127 @@ object DemoResourceGenerator {
         val outFile = File(dir, fileName)
 
         val document = PdfDocument()
-        val pageWidth = 595
-        val pageHeight = 842
+        try {
+            val pageWidth = 595
+            val pageHeight = 842
 
-        val pagesContent = listOf(
-            Triple(
-                "高等数学 · 二重积分极坐标速查讲义",
-                "第一页 · 适用场景与极坐标换元公式",
-                listOf(
-                    "一、何时优先采用极坐标计算二重积分？",
-                    "1. 积分区域 D 为圆域、扇形、圆环或偏心圆（如 x² + y² ≤ 2ax）。",
-                    "2. 被积函数中含有 x² + y²、y/x 或 √(x² + y²) 结构。",
-                    "",
-                    "二、核心换元公式（务必牢记雅可比行列式 r）",
-                    "  x = r·cosθ，y = r·sinθ，dx dy = r dr dθ",
-                    "  ∬_D f(x, y) dx dy = ∫_α^β dθ ∫_{r1(θ)}^{r2(θ)} f(r·cosθ, r·sinθ) · r dr",
-                    "",
-                    "三、极点位置三类典型定限口诀",
-                    "• 极点在区域内部：θ ∈ [0, 2π]，r 从 0 到边界曲线 r(θ)。",
-                    "• 极点在区域边界：画出切线确定 θ 范围（偏心圆常见 [-π/2, π/2]）。",
-                    "• 极点在区域外部：射线穿入下限 r1(θ)，穿出上限 r2(θ)。",
+            val pagesContent = listOf(
+                Triple(
+                    "高等数学 · 二重积分极坐标速查讲义",
+                    "第一页 · 适用场景与极坐标换元公式",
+                    listOf(
+                        "一、何时优先采用极坐标计算二重积分？",
+                        "1. 积分区域 D 为圆域、扇形、圆环或偏心圆（如 x² + y² ≤ 2ax）。",
+                        "2. 被积函数中含有 x² + y²、y/x 或 √(x² + y²) 结构。",
+                        "",
+                        "二、核心换元公式（务必牢记雅可比行列式 r）",
+                        "  x = r·cosθ，y = r·sinθ，dx dy = r dr dθ",
+                        "  ∬_D f(x, y) dx dy = ∫_α^β dθ ∫_{r1(θ)}^{r2(θ)} f(r·cosθ, r·sinθ) · r dr",
+                        "",
+                        "三、极点位置三类典型定限口诀",
+                        "• 极点在区域内部：θ ∈ [0, 2π]，r 从 0 到边界曲线 r(θ)。",
+                        "• 极点在区域边界：画出切线确定 θ 范围（偏心圆常见 [-π/2, π/2]）。",
+                        "• 极点在区域外部：射线穿入下限 r1(θ)，穿出上限 r2(θ)。",
+                    ),
                 ),
-            ),
-            Triple(
-                "高等数学 · 偏心圆经典错题拆解",
-                "第二页 · 典型例题与避坑清单",
-                listOf(
-                    "例题：计算 I = ∬_D √(x² + y²) dx dy，其中 D: x² + y² ≤ 2x。",
-                    "",
-                    "【标准解法】",
-                    "1. 将边界方程化为极坐标：r² = 2r·cosθ ⇒ r = 2cosθ。",
-                    "2. 圆心在 (1, 0)，半径为 1，整圆位于 y 轴右侧 ⇒ θ ∈ [-π/2, π/2]。",
-                    "3. 由对称性化简为 2 倍上半区域 θ ∈ [0, π/2]：",
-                    "   I = 2 ∫_0^{π/2} dθ ∫_0^{2cosθ} r · r dr",
-                    "     = 2 ∫_0^{π/2} [ (1/3) · 8 cos³θ ] dθ",
-                    "     = (16/3) · (2/3) = 32 / 9。",
-                    "",
-                    "【高频失分点复盘】",
-                    "× 误把上限写成常数 2（混淆圆心在原点的圆）。",
-                    "× 忘记乘雅可比行列式 r，导致少一次幂。",
-                    "× 忽略 y=0 轴对称性时，直接套 [0, π] 导致 cosθ 出现负半径。",
+                Triple(
+                    "高等数学 · 偏心圆经典错题拆解",
+                    "第二页 · 典型例题与避坑清单",
+                    listOf(
+                        "例题：计算 I = ∬_D √(x² + y²) dx dy，其中 D: x² + y² ≤ 2x。",
+                        "",
+                        "【标准解法】",
+                        "1. 将边界方程化为极坐标：r² = 2r·cosθ ⇒ r = 2cosθ。",
+                        "2. 圆心在 (1, 0)，半径为 1，整圆位于 y 轴右侧 ⇒ θ ∈ [-π/2, π/2]。",
+                        "3. 由对称性化简为 2 倍上半区域 θ ∈ [0, π/2]：",
+                        "   I = 2 ∫_0^{π/2} dθ ∫_0^{2cosθ} r · r dr",
+                        "     = 2 ∫_0^{π/2} [ (1/3) · 8 cos³θ ] dθ",
+                        "     = (16/3) · (2/3) = 32 / 9。",
+                        "",
+                        "【高频失分点复盘】",
+                        "× 误把上限写成常数 2（混淆圆心在原点的圆）。",
+                        "× 忘记乘雅可比行列式 r，导致少一次幂。",
+                        "× 忽略 y=0 轴对称性时，直接套 [0, π] 导致 cosθ 出现负半径。",
+                    ),
                 ),
-            ),
-            Triple(
-                "高等数学 · 考前 3 分钟自查表",
-                "第三页 · 速查总结与自测",
-                listOf(
-                    "一、四步标准解题动作",
-                    "Step 1：先在草稿纸画清积分区域 D，标出极点相对位置。",
-                    "Step 2：把边界直角坐标方程代入 x = r·cosθ, y = r·sinθ 解出 r(θ)。",
-                    "Step 3：先写雅可比行列式 r dr dθ，再写被积函数，防漏项。",
-                    "Step 4：检查被积函数奇偶性与区域对称性，能约简先约简。",
-                    "",
-                    "二、常用华里士（Wallis）点火公式速记",
-                    "• ∫_0^{π/2} cos³θ dθ = 2/3",
-                    "• ∫_0^{π/2} cos⁴θ dθ = (3/4)·(1/2)·(π/2) = 3π/16",
-                    "• ∫_0^{π/2} sin⁵θ dθ = (4/5)·(2/3) = 8/15",
-                    "",
-                    "—— 落笔 · 离线书房复习讲义 ——",
+                Triple(
+                    "高等数学 · 考前 3 分钟自查表",
+                    "第三页 · 速查总结与自测",
+                    listOf(
+                        "一、四步标准解题动作",
+                        "Step 1：先在草稿纸画清积分区域 D，标出极点相对位置。",
+                        "Step 2：把边界直角坐标方程代入 x = r·cosθ, y = r·sinθ 解出 r(θ)。",
+                        "Step 3：先写雅可比行列式 r dr dθ，再写被积函数，防漏项。",
+                        "Step 4：检查被积函数奇偶性与区域对称性，能约简先约简。",
+                        "",
+                        "二、常用华里士（Wallis）点火公式速记",
+                        "• ∫_0^{π/2} cos³θ dθ = 2/3",
+                        "• ∫_0^{π/2} cos⁴θ dθ = (3/4)·(1/2)·(π/2) = 3π/16",
+                        "• ∫_0^{π/2} sin⁵θ dθ = (4/5)·(2/3) = 8/15",
+                        "",
+                        "—— 落笔 · 离线书房复习讲义 ——",
+                    ),
                 ),
-            ),
-        )
+            )
 
-        val bgPaint = Paint().apply { color = Color.parseColor("#FFFDF9") }
-        val headerBarPaint = Paint().apply { color = Color.parseColor("#E4ECE8") }
-        val dividerPaint = Paint().apply {
-            color = Color.parseColor("#E3DACB")
-            strokeWidth = 1.5f
-        }
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2F5243")
-            textSize = 20f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#786D61")
-            textSize = 13f
-        }
-        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#28231D")
-            textSize = 14f
-        }
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#A09588")
-            textSize = 11f
-        }
-
-        pagesContent.forEachIndexed { idx, (title, subtitle, lines) ->
-            val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create()
-            val page = document.startPage(pageInfo)
-            val canvas: Canvas = page.canvas
-
-            canvas.drawRect(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat(), bgPaint)
-            canvas.drawRect(0f, 0f, pageWidth.toFloat(), 110f, headerBarPaint)
-            canvas.drawText(title, 44f, 56f, titlePaint)
-            canvas.drawText(subtitle, 44f, 84f, subPaint)
-            canvas.drawLine(44f, 110f, pageWidth - 44f, 110f, dividerPaint)
-
-            var y = 154f
-            lines.forEach { line ->
-                if (line.isBlank()) {
-                    y += 14f
-                } else {
-                    canvas.drawText(line, 44f, y, bodyPaint)
-                    y += 28f
-                }
+            val bgPaint = Paint().apply { color = Color.parseColor("#FFFDF9") }
+            val headerBarPaint = Paint().apply { color = Color.parseColor("#E4ECE8") }
+            val dividerPaint = Paint().apply {
+                color = Color.parseColor("#E3DACB")
+                strokeWidth = 1.5f
+            }
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#2F5243")
+                textSize = 20f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#786D61")
+                textSize = 13f
+            }
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#28231D")
+                textSize = 14f
+            }
+            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#A09588")
+                textSize = 11f
             }
 
-            canvas.drawLine(44f, pageHeight - 62f, pageWidth - 44f, pageHeight - 62f, dividerPaint)
-            canvas.drawText("落笔资料库 · 本地离线 PDF 讲义", 44f, pageHeight - 38f, footerPaint)
-            canvas.drawText("第 ${idx + 1} / ${pagesContent.size} 页", pageWidth - 110f, pageHeight - 38f, footerPaint)
+            pagesContent.forEachIndexed { idx, (title, subtitle, lines) ->
+                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create()
+                val page = document.startPage(pageInfo)
+                val canvas: Canvas = page.canvas
 
-            document.finishPage(page)
-        }
+                canvas.drawRect(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat(), bgPaint)
+                canvas.drawRect(0f, 0f, pageWidth.toFloat(), 110f, headerBarPaint)
+                canvas.drawText(title, 44f, 56f, titlePaint)
+                canvas.drawText(subtitle, 44f, 84f, subPaint)
+                canvas.drawLine(44f, 110f, pageWidth - 44f, 110f, dividerPaint)
 
-        FileOutputStream(outFile).use { fos ->
-            document.writeTo(fos)
+                var y = 154f
+                lines.forEach { line ->
+                    if (line.isBlank()) {
+                        y += 14f
+                    } else {
+                        canvas.drawText(line, 44f, y, bodyPaint)
+                        y += 28f
+                    }
+                }
+
+                canvas.drawLine(44f, pageHeight - 62f, pageWidth - 44f, pageHeight - 62f, dividerPaint)
+                canvas.drawText("落笔资料库 · 本地离线 PDF 讲义", 44f, pageHeight - 38f, footerPaint)
+                canvas.drawText("第 ${idx + 1} / ${pagesContent.size} 页", pageWidth - 110f, pageHeight - 38f, footerPaint)
+
+                document.finishPage(page)
+            }
+
+            FileOutputStream(outFile).use { fos ->
+                document.writeTo(fos)
+            }
+        } finally {
+            document.close()
         }
-        document.close()
 
         return ImportedResourceFile(
             relativePath = "${LocalResourceManager.RESOURCE_DIR_NAME}/$fileName",

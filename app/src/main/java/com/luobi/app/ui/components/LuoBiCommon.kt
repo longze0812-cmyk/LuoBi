@@ -1,6 +1,14 @@
 package com.luobi.app.ui.components
 
-import androidx.compose.foundation.Canvas
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -10,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -23,6 +32,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.LuoBiSubjectPalette
 import com.luobi.app.ui.theme.SubjectColorOption
@@ -38,15 +49,155 @@ import java.time.format.DateTimeFormatter
  */
 val LocalTodayDate = staticCompositionLocalOf { LocalDate.now() }
 
+private val subjectPaletteById: Map<String, SubjectColorOption> =
+    LuoBiSubjectPalette.associateBy { it.id }
+
 fun subjectColorOptionOf(colorId: String): SubjectColorOption {
-    return LuoBiSubjectPalette.firstOrNull { it.id == colorId } ?: LuoBiSubjectPalette.first()
+    return subjectPaletteById[colorId] ?: LuoBiSubjectPalette.first()
 }
 
 /**
- * 多行逐行墨线划过文字：
- * 根据 TextLayoutResult 精确读取每一行的起止像素宽度和垂直中线，
- * 按进度从第 1 行到最后一行逐行连续划出；进度达到终点时确保所有行无遗漏完整划过。
- * 提示：调用方应通过调整 color 的透明度来淡化完成文字，避免对外部容器叠乘 alpha 导致墨线过淡。
+ * 统一检测通知是否真正可用：
+ * 同时校验系统总开关 areNotificationsEnabled()、Android 13+ POST_NOTIFICATIONS 权限及指定渠道是否未被禁用。
+ */
+fun isNotificationUsable(context: Context, channelId: String? = null): Boolean {
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return false
+    }
+    if (channelId != null) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val ch = nm?.getNotificationChannel(channelId)
+        if (ch != null && ch.importance == NotificationManager.IMPORTANCE_NONE) {
+            return false
+        }
+    }
+    return true
+}
+
+/**
+ * 跳转至系统「落笔」通知管理页（兼容各 ROM，失败回退至应用详情页）。
+ */
+fun openAppNotificationSettings(context: Context) {
+    val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(notifIntent)
+    } catch (_: Exception) {
+        val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(detailsIntent) }
+    }
+}
+
+private data class StrikeLineMetrics(
+    val lefts: FloatArray,
+    val centerYs: FloatArray,
+    val widths: FloatArray,
+    val totalWidth: Float,
+)
+
+/**
+ * 多行逐行墨线划过文字（Lambda 进度版：动画期间仅触发绘制期重绘，不触发整行重组与每帧数组分配）。
+ */
+@Composable
+fun InkStrikethroughText(
+    text: String,
+    strikeProgressProvider: () -> Float,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+    strokeColor: Color = LuoBiColors.InkPrimary.copy(alpha = 0.76f),
+    strokeWidth: Dp = 1.65.dp,
+) {
+    var cachedMetrics by remember(text, maxLines) { mutableStateOf<StrikeLineMetrics?>(null) }
+
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        maxLines = maxLines,
+        overflow = overflow,
+        onTextLayout = { layout: TextLayoutResult ->
+            val count = layout.lineCount
+            if (count <= 0) {
+                cachedMetrics = null
+            } else {
+                val lefts = FloatArray(count)
+                val centerYs = FloatArray(count)
+                val widths = FloatArray(count)
+                var total = 0f
+                for (i in 0 until count) {
+                    val l = layout.getLineLeft(i)
+                    val w = (layout.getLineRight(i) - l).coerceAtLeast(0f)
+                    lefts[i] = l
+                    centerYs[i] = (layout.getLineTop(i) + layout.getLineBottom(i)) / 2f
+                    widths[i] = w
+                    total += w
+                }
+                cachedMetrics = StrikeLineMetrics(lefts, centerYs, widths, total)
+            }
+        },
+        modifier = modifier.drawWithContent {
+            drawContent()
+            val metrics = cachedMetrics ?: return@drawWithContent
+            val clamped = strikeProgressProvider().coerceIn(0f, 1f)
+            if (clamped <= 0f || metrics.totalWidth <= 0f) return@drawWithContent
+
+            val pxStroke = strokeWidth.toPx()
+            val yNudge = 0.5.dp.toPx()
+            val lineCount = metrics.widths.size
+
+            if (clamped >= 0.999f) {
+                for (i in 0 until lineCount) {
+                    val width = metrics.widths[i]
+                    if (width <= 0f) continue
+                    val startX = metrics.lefts[i]
+                    val centerY = metrics.centerYs[i] + yNudge
+                    drawLine(
+                        color = strokeColor,
+                        start = Offset(startX, centerY),
+                        end = Offset(startX + width, centerY),
+                        strokeWidth = pxStroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                return@drawWithContent
+            }
+
+            var remaining = metrics.totalWidth * clamped
+            for (i in 0 until lineCount) {
+                if (remaining <= 0f) break
+                val width = metrics.widths[i]
+                if (width <= 0f) continue
+                val startX = metrics.lefts[i]
+                val centerY = metrics.centerYs[i] + yNudge
+                val drawLen = minOf(remaining, width)
+                drawLine(
+                    color = strokeColor,
+                    start = Offset(startX, centerY),
+                    end = Offset(startX + drawLen, centerY),
+                    strokeWidth = pxStroke,
+                    cap = StrokeCap.Round,
+                )
+                remaining -= drawLen
+            }
+        },
+    )
+}
+
+/**
+ * 兼容值传参版本。
  */
 @Composable
 fun InkStrikethroughText(
@@ -60,65 +211,16 @@ fun InkStrikethroughText(
     strokeColor: Color = LuoBiColors.InkPrimary.copy(alpha = 0.76f),
     strokeWidth: Dp = 1.65.dp,
 ) {
-    var layoutResult by remember(text, maxLines) { mutableStateOf<TextLayoutResult?>(null) }
-
-    Text(
+    InkStrikethroughText(
         text = text,
+        strikeProgressProvider = { strikeProgress },
         style = style,
         color = color,
+        modifier = modifier,
         maxLines = maxLines,
         overflow = overflow,
-        onTextLayout = { layoutResult = it },
-        modifier = modifier.drawWithContent {
-            drawContent()
-            val layout = layoutResult ?: return@drawWithContent
-            val clamped = strikeProgress.coerceIn(0f, 1f)
-            if (clamped <= 0f || layout.lineCount <= 0) return@drawWithContent
-
-            val lineWidths = FloatArray(layout.lineCount) { i ->
-                (layout.getLineRight(i) - layout.getLineLeft(i)).coerceAtLeast(0f)
-            }
-            val totalWidth = lineWidths.sum()
-            if (totalWidth <= 0f) return@drawWithContent
-
-            val pxStroke = strokeWidth.toPx()
-            val yNudge = 0.5.dp.toPx()
-
-            if (clamped >= 0.999f) {
-                for (i in 0 until layout.lineCount) {
-                    val width = lineWidths[i]
-                    if (width <= 0f) continue
-                    val startX = layout.getLineLeft(i)
-                    val centerY = (layout.getLineTop(i) + layout.getLineBottom(i)) / 2f + yNudge
-                    drawLine(
-                        color = strokeColor,
-                        start = Offset(startX, centerY),
-                        end = Offset(startX + width, centerY),
-                        strokeWidth = pxStroke,
-                        cap = StrokeCap.Round,
-                    )
-                }
-                return@drawWithContent
-            }
-
-            var remaining = totalWidth * clamped
-            for (i in 0 until layout.lineCount) {
-                if (remaining <= 0f) break
-                val width = lineWidths[i]
-                if (width <= 0f) continue
-                val startX = layout.getLineLeft(i)
-                val centerY = (layout.getLineTop(i) + layout.getLineBottom(i)) / 2f + yNudge
-                val drawLen = minOf(remaining, width)
-                drawLine(
-                    color = strokeColor,
-                    start = Offset(startX, centerY),
-                    end = Offset(startX + drawLen, centerY),
-                    strokeWidth = pxStroke,
-                    cap = StrokeCap.Round,
-                )
-                remaining -= drawLen
-            }
-        },
+        strokeColor = strokeColor,
+        strokeWidth = strokeWidth,
     )
 }
 
@@ -245,260 +347,276 @@ fun LuoBiEmptyIllustration(
     kind: EmptyIllustrationKind,
     modifier: Modifier = Modifier.size(96.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-
-        drawCircle(
-            color = LuoBiColors.SecondaryFill.copy(alpha = 0.85f),
-            radius = w * 0.42f,
-            center = Offset(w * 0.5f, h * 0.52f),
-        )
-
-        when (kind) {
-            EmptyIllustrationKind.DESK_NOTEBOOK -> {
-                drawRoundRect(
-                    color = LuoBiColors.CardIvory,
-                    topLeft = Offset(w * 0.22f, h * 0.25f),
-                    size = Size(w * 0.52f, h * 0.52f),
-                    cornerRadius = CornerRadius(8.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
-                    topLeft = Offset(w * 0.22f, h * 0.25f),
-                    size = Size(w * 0.52f, h * 0.52f),
-                    cornerRadius = CornerRadius(8.dp.toPx()),
-                    style = stroke,
-                )
-                drawLine(
-                    color = LuoBiColors.DividerStroke,
-                    start = Offset(w * 0.32f, h * 0.41f),
-                    end = Offset(w * 0.63f, h * 0.41f),
-                    strokeWidth = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = LuoBiColors.DividerStroke,
-                    start = Offset(w * 0.32f, h * 0.53f),
-                    end = Offset(w * 0.56f, h * 0.53f),
-                    strokeWidth = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawRoundRect(
-                    color = LuoBiColors.StampVermilion.copy(alpha = 0.78f),
-                    topLeft = Offset(w * 0.58f, h * 0.58f),
-                    size = Size(w * 0.11f, w * 0.11f),
-                    cornerRadius = CornerRadius(2.5.dp.toPx()),
-                )
-                drawLine(
-                    color = LuoBiColors.AccentPine,
-                    start = Offset(w * 0.62f, h * 0.64f),
-                    end = Offset(w * 0.83f, h * 0.28f),
-                    strokeWidth = 2.8.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            EmptyIllustrationKind.SUBJECT_TAGS -> {
-                drawRoundRect(
-                    color = LuoBiColors.CardIvory,
-                    topLeft = Offset(w * 0.20f, h * 0.26f),
-                    size = Size(w * 0.60f, h * 0.20f),
-                    cornerRadius = CornerRadius(7.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = LuoBiColors.AccentPine.copy(alpha = 0.55f),
-                    topLeft = Offset(w * 0.20f, h * 0.26f),
-                    size = Size(w * 0.60f, h * 0.20f),
-                    cornerRadius = CornerRadius(7.dp.toPx()),
-                    style = stroke,
-                )
-                drawCircle(
-                    color = LuoBiSubjectPalette[0].color,
-                    radius = 4.dp.toPx(),
-                    center = Offset(w * 0.30f, h * 0.36f),
-                )
-                drawRoundRect(
-                    color = LuoBiColors.CardIvory,
-                    topLeft = Offset(w * 0.20f, h * 0.54f),
-                    size = Size(w * 0.60f, h * 0.20f),
-                    cornerRadius = CornerRadius(7.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = LuoBiColors.DividerStroke,
-                    topLeft = Offset(w * 0.20f, h * 0.54f),
-                    size = Size(w * 0.60f, h * 0.20f),
-                    cornerRadius = CornerRadius(7.dp.toPx()),
-                    style = stroke,
-                )
-                drawCircle(
-                    color = LuoBiSubjectPalette[1].color,
-                    radius = 4.dp.toPx(),
-                    center = Offset(w * 0.30f, h * 0.64f),
-                )
-            }
-
-            EmptyIllustrationKind.ANALYTICS_CHART -> {
-                val baseY = h * 0.72f
-                drawLine(
-                    color = LuoBiColors.DividerStroke,
-                    start = Offset(w * 0.20f, baseY),
-                    end = Offset(w * 0.80f, baseY),
-                    strokeWidth = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                val barHeights = listOf(0.18f, 0.32f, 0.24f, 0.40f)
-                barHeights.forEachIndexed { idx, frac ->
-                    val bx = w * (0.26f + idx * 0.14f)
-                    val bh = h * frac
-                    drawRoundRect(
-                        color = if (idx == 3) LuoBiColors.AccentPine.copy(alpha = 0.75f)
-                        else LuoBiColors.AccentPineSoft,
-                        topLeft = Offset(bx, baseY - bh),
-                        size = Size(w * 0.08f, bh),
-                        cornerRadius = CornerRadius(3.dp.toPx()),
-                    )
-                }
-                val linePath = Path().apply {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            val checkStroke = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+            val analyticsPath = if (kind == EmptyIllustrationKind.ANALYTICS_CHART) {
+                Path().apply {
                     moveTo(w * 0.28f, h * 0.54f)
                     lineTo(w * 0.44f, h * 0.40f)
                     lineTo(w * 0.58f, h * 0.45f)
                     lineTo(w * 0.72f, h * 0.28f)
                 }
-                drawPath(
-                    path = linePath,
-                    color = LuoBiColors.StampVermilion.copy(alpha = 0.82f),
-                    style = stroke,
-                )
-                drawCircle(
-                    color = LuoBiColors.StampVermilion,
-                    radius = 3.5.dp.toPx(),
-                    center = Offset(w * 0.72f, h * 0.28f),
-                )
+            } else {
+                null
             }
-
-            EmptyIllustrationKind.CALENDAR_DESK -> {
-                // 极简台历 + 朱砂当日印点
-                drawRoundRect(
-                    color = LuoBiColors.CardIvory,
-                    topLeft = Offset(w * 0.20f, h * 0.26f),
-                    size = Size(w * 0.60f, h * 0.50f),
-                    cornerRadius = CornerRadius(9.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
-                    topLeft = Offset(w * 0.20f, h * 0.26f),
-                    size = Size(w * 0.60f, h * 0.50f),
-                    cornerRadius = CornerRadius(9.dp.toPx()),
-                    style = stroke,
-                )
-                drawLine(
-                    color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
-                    start = Offset(w * 0.20f, h * 0.40f),
-                    end = Offset(w * 0.80f, h * 0.40f),
-                    strokeWidth = 1.8.dp.toPx(),
-                )
-                // 挂环
-                drawLine(
-                    color = LuoBiColors.AccentPine,
-                    start = Offset(w * 0.36f, h * 0.20f),
-                    end = Offset(w * 0.36f, h * 0.30f),
-                    strokeWidth = 2.4.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = LuoBiColors.AccentPine,
-                    start = Offset(w * 0.64f, h * 0.20f),
-                    end = Offset(w * 0.64f, h * 0.30f),
-                    strokeWidth = 2.4.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                // 日期微点阵
-                for (r in 0..1) {
-                    for (c in 0..2) {
-                        val cx = w * (0.34f + c * 0.16f)
-                        val cy = h * (0.52f + r * 0.14f)
-                        drawCircle(
-                            color = if (r == 0 && c == 1) LuoBiColors.StampVermilion else LuoBiColors.DividerStroke,
-                            radius = if (r == 0 && c == 1) 4.dp.toPx() else 3.dp.toPx(),
-                            center = Offset(cx, cy),
-                        )
-                    }
-                }
-            }
-
-            EmptyIllustrationKind.BLOCKER_LIGHT -> {
-                // 清空卡点的书签与对勾
-                drawRoundRect(
-                    color = LuoBiColors.CardIvory,
-                    topLeft = Offset(w * 0.26f, h * 0.22f),
-                    size = Size(w * 0.48f, h * 0.56f),
-                    cornerRadius = CornerRadius(10.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = LuoBiColors.AccentPine.copy(alpha = 0.6f),
-                    topLeft = Offset(w * 0.26f, h * 0.22f),
-                    size = Size(w * 0.48f, h * 0.56f),
-                    cornerRadius = CornerRadius(10.dp.toPx()),
-                    style = stroke,
-                )
-                val checkPath = Path().apply {
+            val checkPath = if (kind == EmptyIllustrationKind.BLOCKER_LIGHT) {
+                Path().apply {
                     moveTo(w * 0.39f, h * 0.50f)
                     lineTo(w * 0.47f, h * 0.58f)
                     lineTo(w * 0.62f, h * 0.42f)
                 }
-                drawPath(
-                    path = checkPath,
-                    color = LuoBiColors.AccentPine,
-                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
-                )
+            } else {
+                null
             }
-
-            EmptyIllustrationKind.RESOURCE_SHELF -> {
-                // 极简书房文件夹与书签插画
-                val tabPath = Path().apply {
+            val tabPath = if (kind == EmptyIllustrationKind.RESOURCE_SHELF) {
+                Path().apply {
                     moveTo(w * 0.18f, h * 0.34f)
                     lineTo(w * 0.18f, h * 0.28f)
                     lineTo(w * 0.42f, h * 0.28f)
                     lineTo(w * 0.48f, h * 0.34f)
                     close()
                 }
-                drawPath(path = tabPath, color = LuoBiColors.AccentPineSoft)
-                drawRoundRect(
-                    color = LuoBiColors.CardIvory,
-                    topLeft = Offset(w * 0.18f, h * 0.34f),
-                    size = Size(w * 0.64f, h * 0.42f),
-                    cornerRadius = CornerRadius(9.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
-                    topLeft = Offset(w * 0.18f, h * 0.34f),
-                    size = Size(w * 0.64f, h * 0.42f),
-                    cornerRadius = CornerRadius(9.dp.toPx()),
-                    style = stroke,
-                )
-                drawLine(
-                    color = LuoBiColors.DividerStroke,
-                    start = Offset(w * 0.30f, h * 0.49f),
-                    end = Offset(w * 0.68f, h * 0.49f),
-                    strokeWidth = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = LuoBiColors.DividerStroke,
-                    start = Offset(w * 0.30f, h * 0.60f),
-                    end = Offset(w * 0.56f, h * 0.60f),
-                    strokeWidth = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawRoundRect(
-                    color = LuoBiColors.StampVermilion.copy(alpha = 0.8f),
-                    topLeft = Offset(w * 0.62f, h * 0.55f),
-                    size = Size(w * 0.10f, w * 0.12f),
-                    cornerRadius = CornerRadius(2.5.dp.toPx()),
-                )
+            } else {
+                null
             }
-        }
-    }
+            val barHeights = floatArrayOf(0.18f, 0.32f, 0.24f, 0.40f)
+
+            onDrawBehind {
+                drawCircle(
+                    color = LuoBiColors.SecondaryFill.copy(alpha = 0.85f),
+                    radius = w * 0.42f,
+                    center = Offset(w * 0.5f, h * 0.52f),
+                )
+
+                when (kind) {
+                    EmptyIllustrationKind.DESK_NOTEBOOK -> {
+                        drawRoundRect(
+                            color = LuoBiColors.CardIvory,
+                            topLeft = Offset(w * 0.22f, h * 0.25f),
+                            size = Size(w * 0.52f, h * 0.52f),
+                            cornerRadius = CornerRadius(8.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                            topLeft = Offset(w * 0.22f, h * 0.25f),
+                            size = Size(w * 0.52f, h * 0.52f),
+                            cornerRadius = CornerRadius(8.dp.toPx()),
+                            style = stroke,
+                        )
+                        drawLine(
+                            color = LuoBiColors.DividerStroke,
+                            start = Offset(w * 0.32f, h * 0.41f),
+                            end = Offset(w * 0.63f, h * 0.41f),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = LuoBiColors.DividerStroke,
+                            start = Offset(w * 0.32f, h * 0.53f),
+                            end = Offset(w * 0.56f, h * 0.53f),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.StampVermilion.copy(alpha = 0.78f),
+                            topLeft = Offset(w * 0.58f, h * 0.58f),
+                            size = Size(w * 0.11f, w * 0.11f),
+                            cornerRadius = CornerRadius(2.5.dp.toPx()),
+                        )
+                        drawLine(
+                            color = LuoBiColors.AccentPine,
+                            start = Offset(w * 0.62f, h * 0.64f),
+                            end = Offset(w * 0.83f, h * 0.28f),
+                            strokeWidth = 2.8.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+
+                    EmptyIllustrationKind.SUBJECT_TAGS -> {
+                        drawRoundRect(
+                            color = LuoBiColors.CardIvory,
+                            topLeft = Offset(w * 0.20f, h * 0.26f),
+                            size = Size(w * 0.60f, h * 0.20f),
+                            cornerRadius = CornerRadius(7.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.AccentPine.copy(alpha = 0.55f),
+                            topLeft = Offset(w * 0.20f, h * 0.26f),
+                            size = Size(w * 0.60f, h * 0.20f),
+                            cornerRadius = CornerRadius(7.dp.toPx()),
+                            style = stroke,
+                        )
+                        drawCircle(
+                            color = LuoBiSubjectPalette[0].color,
+                            radius = 4.dp.toPx(),
+                            center = Offset(w * 0.30f, h * 0.36f),
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.CardIvory,
+                            topLeft = Offset(w * 0.20f, h * 0.54f),
+                            size = Size(w * 0.60f, h * 0.20f),
+                            cornerRadius = CornerRadius(7.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.DividerStroke,
+                            topLeft = Offset(w * 0.20f, h * 0.54f),
+                            size = Size(w * 0.60f, h * 0.20f),
+                            cornerRadius = CornerRadius(7.dp.toPx()),
+                            style = stroke,
+                        )
+                        drawCircle(
+                            color = LuoBiSubjectPalette[1].color,
+                            radius = 4.dp.toPx(),
+                            center = Offset(w * 0.30f, h * 0.64f),
+                        )
+                    }
+
+                    EmptyIllustrationKind.ANALYTICS_CHART -> {
+                        val baseY = h * 0.72f
+                        drawLine(
+                            color = LuoBiColors.DividerStroke,
+                            start = Offset(w * 0.20f, baseY),
+                            end = Offset(w * 0.80f, baseY),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        for (idx in barHeights.indices) {
+                            val bx = w * (0.26f + idx * 0.14f)
+                            val bh = h * barHeights[idx]
+                            drawRoundRect(
+                                color = if (idx == 3) LuoBiColors.AccentPine.copy(alpha = 0.75f)
+                                else LuoBiColors.AccentPineSoft,
+                                topLeft = Offset(bx, baseY - bh),
+                                size = Size(w * 0.08f, bh),
+                                cornerRadius = CornerRadius(3.dp.toPx()),
+                            )
+                        }
+                        analyticsPath?.let {
+                            drawPath(
+                                path = it,
+                                color = LuoBiColors.StampVermilion.copy(alpha = 0.82f),
+                                style = stroke,
+                            )
+                        }
+                        drawCircle(
+                            color = LuoBiColors.StampVermilion,
+                            radius = 3.5.dp.toPx(),
+                            center = Offset(w * 0.72f, h * 0.28f),
+                        )
+                    }
+
+                    EmptyIllustrationKind.CALENDAR_DESK -> {
+                        drawRoundRect(
+                            color = LuoBiColors.CardIvory,
+                            topLeft = Offset(w * 0.20f, h * 0.26f),
+                            size = Size(w * 0.60f, h * 0.50f),
+                            cornerRadius = CornerRadius(9.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                            topLeft = Offset(w * 0.20f, h * 0.26f),
+                            size = Size(w * 0.60f, h * 0.50f),
+                            cornerRadius = CornerRadius(9.dp.toPx()),
+                            style = stroke,
+                        )
+                        drawLine(
+                            color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                            start = Offset(w * 0.20f, h * 0.40f),
+                            end = Offset(w * 0.80f, h * 0.40f),
+                            strokeWidth = 1.8.dp.toPx(),
+                        )
+                        drawLine(
+                            color = LuoBiColors.AccentPine,
+                            start = Offset(w * 0.36f, h * 0.20f),
+                            end = Offset(w * 0.36f, h * 0.30f),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = LuoBiColors.AccentPine,
+                            start = Offset(w * 0.64f, h * 0.20f),
+                            end = Offset(w * 0.64f, h * 0.30f),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        for (r in 0..1) {
+                            for (c in 0..2) {
+                                val cx = w * (0.34f + c * 0.16f)
+                                val cy = h * (0.52f + r * 0.14f)
+                                drawCircle(
+                                    color = if (r == 0 && c == 1) LuoBiColors.StampVermilion else LuoBiColors.DividerStroke,
+                                    radius = if (r == 0 && c == 1) 4.dp.toPx() else 3.dp.toPx(),
+                                    center = Offset(cx, cy),
+                                )
+                            }
+                        }
+                    }
+
+                    EmptyIllustrationKind.BLOCKER_LIGHT -> {
+                        drawRoundRect(
+                            color = LuoBiColors.CardIvory,
+                            topLeft = Offset(w * 0.26f, h * 0.22f),
+                            size = Size(w * 0.48f, h * 0.56f),
+                            cornerRadius = CornerRadius(10.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.AccentPine.copy(alpha = 0.6f),
+                            topLeft = Offset(w * 0.26f, h * 0.22f),
+                            size = Size(w * 0.48f, h * 0.56f),
+                            cornerRadius = CornerRadius(10.dp.toPx()),
+                            style = stroke,
+                        )
+                        checkPath?.let {
+                            drawPath(
+                                path = it,
+                                color = LuoBiColors.AccentPine,
+                                style = checkStroke,
+                            )
+                        }
+                    }
+
+                    EmptyIllustrationKind.RESOURCE_SHELF -> {
+                        tabPath?.let { drawPath(path = it, color = LuoBiColors.AccentPineSoft) }
+                        drawRoundRect(
+                            color = LuoBiColors.CardIvory,
+                            topLeft = Offset(w * 0.18f, h * 0.34f),
+                            size = Size(w * 0.64f, h * 0.42f),
+                            cornerRadius = CornerRadius(9.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.AccentPine.copy(alpha = 0.65f),
+                            topLeft = Offset(w * 0.18f, h * 0.34f),
+                            size = Size(w * 0.64f, h * 0.42f),
+                            cornerRadius = CornerRadius(9.dp.toPx()),
+                            style = stroke,
+                        )
+                        drawLine(
+                            color = LuoBiColors.DividerStroke,
+                            start = Offset(w * 0.30f, h * 0.49f),
+                            end = Offset(w * 0.68f, h * 0.49f),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = LuoBiColors.DividerStroke,
+                            start = Offset(w * 0.30f, h * 0.60f),
+                            end = Offset(w * 0.56f, h * 0.60f),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawRoundRect(
+                            color = LuoBiColors.StampVermilion.copy(alpha = 0.8f),
+                            topLeft = Offset(w * 0.62f, h * 0.55f),
+                            size = Size(w * 0.10f, w * 0.12f),
+                            cornerRadius = CornerRadius(2.5.dp.toPx()),
+                        )
+                    }
+                }
+            }
+        },
+    )
 }

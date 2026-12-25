@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -48,8 +49,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -283,6 +286,20 @@ fun SubjectOrStackedBarChartCard(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
+                    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f)) }
+                    val premeasuredTopLabels = remember(stackedColumns, topLabelStyle, textMeasurer) {
+                        stackedColumns.map { col ->
+                            if (col.totalSeconds > 0L) {
+                                textMeasurer.measure(
+                                    text = formatBarTopLabel(col.totalSeconds),
+                                    style = topLabelStyle.copy(color = Color.Unspecified),
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -303,16 +320,22 @@ fun SubjectOrStackedBarChartCard(
                             val baselineY = size.height - bottomPad
 
                             // 极细暖纸参考线（50% 与 100%）
-                            listOf(0.5f, 1.0f).forEach { frac ->
-                                val y = baselineY - chartH * frac
-                                drawLine(
-                                    color = LuoBiColors.DividerStroke.copy(alpha = 0.55f),
-                                    start = Offset(0f, y),
-                                    end = Offset(size.width, y),
-                                    strokeWidth = 1.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-                                )
-                            }
+                            val yHalf = baselineY - chartH * 0.5f
+                            val yFull = baselineY - chartH
+                            drawLine(
+                                color = LuoBiColors.DividerStroke.copy(alpha = 0.55f),
+                                start = Offset(0f, yHalf),
+                                end = Offset(size.width, yHalf),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = dashEffect,
+                            )
+                            drawLine(
+                                color = LuoBiColors.DividerStroke.copy(alpha = 0.55f),
+                                start = Offset(0f, yFull),
+                                end = Offset(size.width, yFull),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = dashEffect,
+                            )
                             drawLine(
                                 color = LuoBiColors.DividerStroke,
                                 start = Offset(0f, baselineY),
@@ -358,25 +381,20 @@ fun SubjectOrStackedBarChartCard(
                                     }
                                 }
 
-                                // 柱顶简洁总时长标注
-                                if (col.totalSeconds > 0L && localP > 0.75f) {
-                                    val label = formatBarTopLabel(col.totalSeconds)
+                                // 柱顶简洁总时长标注（复用预测量 TextLayoutResult，绘制期仅指定 color/alpha，0 重复排版）
+                                val measured = premeasuredTopLabels.getOrNull(colIdx)
+                                if (measured != null && localP > 0.75f) {
                                     val labelAlpha = ((localP - 0.75f) / 0.25f).coerceIn(0f, 1f) * colAlpha
-                                    val measured = textMeasurer.measure(
-                                        text = label,
-                                        style = topLabelStyle.copy(
-                                            color = if (selectedColumnIdx == colIdx) {
-                                                LuoBiColors.AccentPine.copy(alpha = labelAlpha)
-                                            } else {
-                                                LuoBiColors.InkMuted.copy(alpha = labelAlpha)
-                                            },
-                                        ),
-                                    )
                                     val tx = (centerX - measured.size.width / 2f)
                                         .coerceIn(0f, (size.width - measured.size.width).coerceAtLeast(0f))
                                     val ty = (currentBottom - measured.size.height - 2.dp.toPx())
                                         .coerceAtLeast(0f)
-                                    drawText(measured, topLeft = Offset(tx, ty))
+                                    drawText(
+                                        textLayoutResult = measured,
+                                        color = if (selectedColumnIdx == colIdx) LuoBiColors.AccentPine else LuoBiColors.InkMuted,
+                                        topLeft = Offset(tx, ty),
+                                        alpha = labelAlpha,
+                                    )
                                 }
                             }
                         }
@@ -445,13 +463,14 @@ fun SubjectOrStackedBarChartCard(
                     }
                 }
             } else {
-                // 分科横向对比（按总时长降序，使用最大余数法百分比）
-                val maxSec = subjectItems.maxOfOrNull { it.totalSeconds }?.coerceAtLeast(1L) ?: 1L
+                // 分科横向对比（按总时长降序，使用最大余数法百分比；动画进度延迟至图层阶段读取，0 组合/布局重算）
+                val maxSec = remember(subjectItems) {
+                    subjectItems.maxOfOrNull { it.totalSeconds }?.coerceAtLeast(1L) ?: 1L
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     subjectItems.forEachIndexed { idx, item ->
                         val stagger = (idx.toFloat() / subjectItems.size.coerceAtLeast(1)) * 0.25f
-                        val localP = ((animProgress.value - stagger) / 0.75f).coerceIn(0f, 1f)
-                        val fraction = (item.totalSeconds.toFloat() / maxSec.toFloat()).coerceIn(0.03f, 1f) * localP
+                        val targetFraction = (item.totalSeconds.toFloat() / maxSec.toFloat()).coerceIn(0.03f, 1f)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -502,8 +521,13 @@ fun SubjectOrStackedBarChartCard(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(fraction = fraction)
+                                        .fillMaxWidth(fraction = targetFraction)
                                         .height(10.dp)
+                                        .graphicsLayer {
+                                            val localP = ((animProgress.value - stagger) / 0.75f).coerceIn(0f, 1f)
+                                            scaleX = localP
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                        }
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(item.color),
                                 )
@@ -557,13 +581,14 @@ fun InteractiveDonutChartCard(
         }
     }
 
-    val expansions = slices.map { (item, _, _) ->
+    // 保留 State 引用延迟至 Canvas 绘制期读取，避免扇区微扩 420ms 内每帧重组整卡与图例
+    val expansionStates = slices.map { (item, _, _) ->
         val isSelected = selectedSubjectId == item.subjectId
         animateFloatAsState(
             targetValue = if (isSelected) 1f else 0f,
             animationSpec = LuoBiMotion.visualSpec(durationMillis = 420, reduceMotion = reduceMotion),
             label = "slice_expand_${item.subjectId}",
-        ).value
+        )
     }
 
     val selectedItem = subjectItems.firstOrNull { it.subjectId == selectedSubjectId }
@@ -671,7 +696,7 @@ fun InteractiveDonutChartCard(
                         val visibleSweep = (maxVisibleAngle - startDeg).coerceIn(0f, sweepDeg)
                         if (visibleSweep <= 0.1f) return@forEachIndexed
 
-                        val expand = expansions[idx]
+                        val expand = expansionStates[idx].value
                         val strokeW = baseStroke + extraStroke * expand
                         val midRad = Math.toRadians((startDeg + sweepDeg / 2f - 90f).toDouble())
                         val radialShift = 4.5.dp.toPx() * expand
@@ -1041,147 +1066,172 @@ fun InteractiveTrendLineChartCard(
                             )
                         },
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        if (points.isEmpty()) return@Canvas
-                        val hPad = 10.dp.toPx()
-                        val topPad = 12.dp.toPx()
-                        val bottomPad = 10.dp.toPx()
-                        val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
-                        val usableH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
-                        val baselineY = size.height - bottomPad
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val hPad = 10.dp.toPx()
+                                val topPad = 12.dp.toPx()
+                                val bottomPad = 10.dp.toPx()
+                                val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
+                                val usableH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+                                val baselineY = size.height - bottomPad
 
-                        // 背景参考线（0 实线基线，50% / 100% 细虚线）
-                        listOf(0f, 0.5f, 1f).forEach { frac ->
-                            val y = baselineY - usableH * frac
-                            drawLine(
-                                color = LuoBiColors.DividerStroke.copy(alpha = if (frac == 0f) 0.95f else 0.55f),
-                                start = Offset(hPad, y),
-                                end = Offset(size.width - hPad, y),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = if (frac == 0f) null else PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-                            )
-                        }
-
-                        // 纵轴严格以 0 秒映射至 baselineY，axisMaxSeconds 映射至 topPad
-                        val stepX = if (points.size > 1) usableW / (points.size - 1) else 0f
-                        val coords = points.mapIndexed { idx, pt ->
-                            val x = hPad + idx * stepX
-                            val ratio = (pt.totalSeconds.toFloat() / axisMaxSeconds.toFloat()).coerceIn(0f, 1f)
-                            val y = (baselineY - ratio * usableH).coerceIn(topPad, baselineY)
-                            Offset(x, y)
-                        }
-
-                        // 水平切线三阶贝塞尔曲线：数学保单调，不产生任何下穿 0 的过冲
-                        val linePath = Path().apply {
-                            moveTo(coords.first().x, coords.first().y)
-                            for (i in 0 until coords.lastIndex) {
-                                val p0 = coords[i]
-                                val p1 = coords[i + 1]
-                                val midX = (p0.x + p1.x) / 2f
-                                val cy0 = p0.y.coerceIn(topPad, baselineY)
-                                val cy1 = p1.y.coerceIn(topPad, baselineY)
-                                cubicTo(midX, cy0, midX, cy1, p1.x, cy1)
-                            }
-                        }
-
-                        val fillPath = Path().apply {
-                            addPath(linePath)
-                            lineTo(coords.last().x, baselineY)
-                            lineTo(coords.first().x, baselineY)
-                            close()
-                        }
-
-                        val progress = drawProgress.value.coerceIn(0f, 1f)
-
-                        // 双重防下穿裁剪：严格限制在 [topPad - 4dp, baselineY + 1.5dp]
-                        clipRect(
-                            left = hPad - 2.dp.toPx(),
-                            top = topPad - 4.dp.toPx(),
-                            right = hPad + usableW * progress + 2.dp.toPx(),
-                            bottom = baselineY + 1.5.dp.toPx(),
-                        ) {
-                            drawPath(
-                                path = fillPath,
-                                brush = Brush.verticalGradient(
+                                val refDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                                val cursorDash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
+                                val lineStroke = Stroke(
+                                    width = 2.5.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                )
+                                val dotStroke = Stroke(width = 1.8.dp.toPx())
+                                val fillBrush = Brush.verticalGradient(
                                     colors = listOf(
                                         LuoBiColors.AccentPine.copy(alpha = 0.22f),
                                         LuoBiColors.AccentPine.copy(alpha = 0.01f),
                                     ),
                                     startY = topPad,
                                     endY = baselineY,
-                                ),
-                            )
-                        }
+                                )
 
-                        val measure = PathMeasure()
-                        measure.setPath(linePath, false)
-                        val animatedLine = Path()
-                        measure.getSegment(0f, measure.length * progress, animatedLine, true)
-
-                        clipRect(
-                            left = 0f,
-                            top = 0f,
-                            right = size.width,
-                            bottom = baselineY + 1.5.dp.toPx(),
-                        ) {
-                            drawPath(
-                                path = animatedLine,
-                                color = LuoBiColors.AccentPine,
-                                style = Stroke(
-                                    width = 2.5.dp.toPx(),
-                                    cap = StrokeCap.Round,
-                                    join = StrokeJoin.Round,
-                                ),
-                            )
-                        }
-
-                        if (!use30Days && progress > 0.7f) {
-                            val dotAlpha = ((progress - 0.7f) / 0.3f).coerceIn(0f, 1f)
-                            coords.forEachIndexed { idx, pt ->
-                                if (idx != activeIndex) {
-                                    drawCircle(
-                                        color = LuoBiColors.CardIvory.copy(alpha = dotAlpha),
-                                        radius = 3.8.dp.toPx(),
-                                        center = pt,
-                                    )
-                                    drawCircle(
-                                        color = LuoBiColors.AccentPine.copy(alpha = dotAlpha),
-                                        radius = 3.8.dp.toPx(),
-                                        center = pt,
-                                        style = Stroke(width = 1.8.dp.toPx()),
-                                    )
+                                val stepX = if (points.size > 1) usableW / (points.size - 1) else 0f
+                                val coords = points.mapIndexed { idx, pt ->
+                                    val x = hPad + idx * stepX
+                                    val ratio = (pt.totalSeconds.toFloat() / axisMaxSeconds.toFloat()).coerceIn(0f, 1f)
+                                    val y = (baselineY - ratio * usableH).coerceIn(topPad, baselineY)
+                                    Offset(x, y)
                                 }
-                            }
-                        }
 
-                        val selIdx = activeIndex
-                        if (selIdx != null && selIdx in coords.indices) {
-                            val pt = coords[selIdx]
-                            drawLine(
-                                color = LuoBiColors.StampVermilion.copy(alpha = 0.45f),
-                                start = Offset(pt.x, topPad),
-                                end = Offset(pt.x, baselineY),
-                                strokeWidth = 1.2.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
-                            )
-                            drawCircle(
-                                color = LuoBiColors.StampVermilion.copy(alpha = 0.18f),
-                                radius = 9.dp.toPx(),
-                                center = pt,
-                            )
-                            drawCircle(
-                                color = LuoBiColors.CardIvory,
-                                radius = 5.dp.toPx(),
-                                center = pt,
-                            )
-                            drawCircle(
-                                color = LuoBiColors.StampVermilion,
-                                radius = 5.dp.toPx(),
-                                center = pt,
-                                style = Stroke(width = 2.2.dp.toPx()),
-                            )
-                        }
-                    }
+                                val linePath = Path().apply {
+                                    if (coords.isNotEmpty()) {
+                                        moveTo(coords.first().x, coords.first().y)
+                                        for (i in 0 until coords.lastIndex) {
+                                            val p0 = coords[i]
+                                            val p1 = coords[i + 1]
+                                            val midX = (p0.x + p1.x) / 2f
+                                            val cy0 = p0.y.coerceIn(topPad, baselineY)
+                                            val cy1 = p1.y.coerceIn(topPad, baselineY)
+                                            cubicTo(midX, cy0, midX, cy1, p1.x, cy1)
+                                        }
+                                    }
+                                }
+
+                                val fillPath = Path().apply {
+                                    if (coords.isNotEmpty()) {
+                                        addPath(linePath)
+                                        lineTo(coords.last().x, baselineY)
+                                        lineTo(coords.first().x, baselineY)
+                                        close()
+                                    }
+                                }
+
+                                val measure = PathMeasure().apply {
+                                    if (coords.isNotEmpty()) setPath(linePath, false)
+                                }
+                                val animatedLine = Path()
+
+                                onDrawBehind {
+                                    if (coords.isEmpty()) return@onDrawBehind
+
+                                    // 背景参考线（0 实线基线，50% / 100% 细虚线）
+                                    drawLine(
+                                        color = LuoBiColors.DividerStroke.copy(alpha = 0.95f),
+                                        start = Offset(hPad, baselineY),
+                                        end = Offset(size.width - hPad, baselineY),
+                                        strokeWidth = 1.dp.toPx(),
+                                    )
+                                    drawLine(
+                                        color = LuoBiColors.DividerStroke.copy(alpha = 0.55f),
+                                        start = Offset(hPad, baselineY - usableH * 0.5f),
+                                        end = Offset(size.width - hPad, baselineY - usableH * 0.5f),
+                                        strokeWidth = 1.dp.toPx(),
+                                        pathEffect = refDash,
+                                    )
+                                    drawLine(
+                                        color = LuoBiColors.DividerStroke.copy(alpha = 0.55f),
+                                        start = Offset(hPad, baselineY - usableH),
+                                        end = Offset(size.width - hPad, baselineY - usableH),
+                                        strokeWidth = 1.dp.toPx(),
+                                        pathEffect = refDash,
+                                    )
+
+                                    val progress = drawProgress.value.coerceIn(0f, 1f)
+
+                                    clipRect(
+                                        left = hPad - 2.dp.toPx(),
+                                        top = topPad - 4.dp.toPx(),
+                                        right = hPad + usableW * progress + 2.dp.toPx(),
+                                        bottom = baselineY + 1.5.dp.toPx(),
+                                    ) {
+                                        drawPath(path = fillPath, brush = fillBrush)
+                                    }
+
+                                    animatedLine.rewind()
+                                    measure.getSegment(0f, measure.length * progress, animatedLine, true)
+
+                                    clipRect(
+                                        left = 0f,
+                                        top = 0f,
+                                        right = size.width,
+                                        bottom = baselineY + 1.5.dp.toPx(),
+                                    ) {
+                                        drawPath(
+                                            path = animatedLine,
+                                            color = LuoBiColors.AccentPine,
+                                            style = lineStroke,
+                                        )
+                                    }
+
+                                    if (!use30Days && progress > 0.7f) {
+                                        val dotAlpha = ((progress - 0.7f) / 0.3f).coerceIn(0f, 1f)
+                                        val dotR = 3.8.dp.toPx()
+                                        coords.forEachIndexed { idx, pt ->
+                                            if (idx != activeIndex) {
+                                                drawCircle(
+                                                    color = LuoBiColors.CardIvory.copy(alpha = dotAlpha),
+                                                    radius = dotR,
+                                                    center = pt,
+                                                )
+                                                drawCircle(
+                                                    color = LuoBiColors.AccentPine.copy(alpha = dotAlpha),
+                                                    radius = dotR,
+                                                    center = pt,
+                                                    style = dotStroke,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    val selIdx = activeIndex
+                                    if (selIdx != null && selIdx in coords.indices) {
+                                        val pt = coords[selIdx]
+                                        drawLine(
+                                            color = LuoBiColors.StampVermilion.copy(alpha = 0.45f),
+                                            start = Offset(pt.x, topPad),
+                                            end = Offset(pt.x, baselineY),
+                                            strokeWidth = 1.2.dp.toPx(),
+                                            pathEffect = cursorDash,
+                                        )
+                                        drawCircle(
+                                            color = LuoBiColors.StampVermilion.copy(alpha = 0.18f),
+                                            radius = 9.dp.toPx(),
+                                            center = pt,
+                                        )
+                                        drawCircle(
+                                            color = LuoBiColors.CardIvory,
+                                            radius = 5.dp.toPx(),
+                                            center = pt,
+                                        )
+                                        drawCircle(
+                                            color = LuoBiColors.StampVermilion,
+                                            radius = 5.dp.toPx(),
+                                            center = pt,
+                                            style = Stroke(width = 2.2.dp.toPx()),
+                                        )
+                                    }
+                                }
+                            },
+                    )
                 }
             }
 
@@ -1411,6 +1461,29 @@ fun StudyHeatmapCard(
                             }
                         },
                 ) {
+                    val heatmapCells = remember(startMonday, today, dailyMinutesMap) {
+                        val todayEpoch = today.toEpochDay()
+                        val startEpoch = startMonday.toEpochDay()
+                        buildList(weeks * 7) {
+                            for (col in 0 until weeks) {
+                                for (row in 0 until 7) {
+                                    val epochDay = startEpoch + col * 7 + row
+                                    if (epochDay <= todayEpoch) {
+                                        val mins = dailyMinutesMap[epochDay] ?: 0
+                                        add(
+                                            HeatmapCellSpec(
+                                                col = col,
+                                                row = row,
+                                                epochDay = epochDay,
+                                                color = colorForMinutes(mins),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val selectedEpochDay = selectedDate.toEpochDay()
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val gap = 4.dp.toPx()
                         val cellW = (size.width - gap * (weeks - 1)) / weeks
@@ -1419,41 +1492,37 @@ fun StudyHeatmapCard(
                         val stepX = (size.width - cellSize) / (weeks - 1).coerceAtLeast(1)
                         val stepY = (size.height - cellSize) / 6f
                         val radius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+                        val selectedRadius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
+                        val selectedStroke = Stroke(width = 1.8.dp.toPx())
                         val maxWave = (weeks - 1 + 6).toFloat()
                         val master = rippleAnim.value
 
-                        for (col in 0 until weeks) {
-                            for (row in 0 until 7) {
-                                val cellDate = startMonday.plusDays((col * 7 + row).toLong())
-                                if (cellDate.isAfter(today)) continue
+                        for (i in heatmapCells.indices) {
+                            val cell = heatmapCells[i]
+                            val waveDelay = ((cell.col + cell.row).toFloat() / maxWave) * 0.55f
+                            val localP = ((master - waveDelay) / 0.45f).coerceIn(0f, 1f)
+                            if (localP <= 0.01f) continue
 
-                                val waveDelay = ((col + row).toFloat() / maxWave) * 0.55f
-                                val localP = ((master - waveDelay) / 0.45f).coerceIn(0f, 1f)
-                                if (localP <= 0.01f) continue
+                            val drawSide = cellSize * (0.76f + 0.24f * localP)
+                            val offsetInset = (cellSize - drawSide) / 2f
+                            val left = cell.col * stepX + offsetInset
+                            val top = cell.row * stepY + offsetInset
 
-                                val mins = dailyMinutesMap[cellDate.toEpochDay()] ?: 0
-                                val baseColor = colorForMinutes(mins)
-                                val drawSide = cellSize * (0.76f + 0.24f * localP)
-                                val offsetInset = (cellSize - drawSide) / 2f
-                                val left = col * stepX + offsetInset
-                                val top = row * stepY + offsetInset
+                            drawRoundRect(
+                                color = cell.color.copy(alpha = localP),
+                                topLeft = Offset(left, top),
+                                size = Size(drawSide, drawSide),
+                                cornerRadius = radius,
+                            )
 
+                            if (cell.epochDay == selectedEpochDay) {
                                 drawRoundRect(
-                                    color = baseColor.copy(alpha = localP),
-                                    topLeft = Offset(left, top),
-                                    size = Size(drawSide, drawSide),
-                                    cornerRadius = radius,
+                                    color = LuoBiColors.StampVermilion,
+                                    topLeft = Offset(cell.col * stepX - 1.dp.toPx(), cell.row * stepY - 1.dp.toPx()),
+                                    size = Size(cellSize + 2.dp.toPx(), cellSize + 2.dp.toPx()),
+                                    cornerRadius = selectedRadius,
+                                    style = selectedStroke,
                                 )
-
-                                if (cellDate == selectedDate) {
-                                    drawRoundRect(
-                                        color = LuoBiColors.StampVermilion,
-                                        topLeft = Offset(col * stepX - 1.dp.toPx(), row * stepY - 1.dp.toPx()),
-                                        size = Size(cellSize + 2.dp.toPx(), cellSize + 2.dp.toPx()),
-                                        cornerRadius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx()),
-                                        style = Stroke(width = 1.8.dp.toPx()),
-                                    )
-                                }
                             }
                         }
                     }
@@ -1578,3 +1647,10 @@ fun StudyHeatmapCard(
         }
     }
 }
+
+private data class HeatmapCellSpec(
+    val col: Int,
+    val row: Int,
+    val epochDay: Long,
+    val color: Color,
+)

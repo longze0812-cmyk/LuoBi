@@ -71,7 +71,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.luobi.app.R
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.GoalEntity
@@ -134,17 +136,18 @@ fun TodayScreen(
     onSettingsClick: () -> Unit,
 ) {
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
-    val selectedSubject = activeSubjects.firstOrNull { it.id == selectedSubjectId }
-        ?: activeSubjects.firstOrNull()
+    val selectedSubject = remember(activeSubjects, selectedSubjectId) {
+        activeSubjects.firstOrNull { it.id == selectedSubjectId } ?: activeSubjects.firstOrNull()
+    }
 
     val scrollState = rememberScrollState()
     val todayDateText = remember(today) { formatChineseDate(today) }
     val todayFocusedMinutes = (todayTotalSeconds / 60L).toInt()
     val isFirstInstallEmpty = activeSubjects.isEmpty() && !hasAnyHistoricalData
-    // 仅订阅“是否有运行中计时”布尔值，避免每秒走时或切 Tab 触发整个 TodayScreen 重组
+    // 仅订阅“是否有运行中计时”布尔值（生命周期感知，退后台即停），避免每秒走时或切 Tab 触发整个 TodayScreen 重组
     val hasActiveTimer by remember(timerFlow) {
         timerFlow.map { it.isActiveSession }.distinctUntilChanged()
-    }.collectAsState(initial = timerFlow.value.isActiveSession)
+    }.collectAsStateWithLifecycle(initialValue = timerFlow.value.isActiveSession)
 
     // 顶部专属卡已展示「坐下第一件事」时，下方「今日重点」仅展示其余待办避免重复
     val focusTodos = remember(todayTodos, firstThingTodo) {
@@ -547,7 +550,7 @@ private fun TodayActiveTimerBannerHost(
         }
     }
     val timerState = if (isVisible) {
-        secondTickFlow.collectAsState(initial = timerFlow.value).value
+        secondTickFlow.collectAsStateWithLifecycle(initialValue = timerFlow.value).value
     } else {
         timerFlow.value
     }
@@ -640,12 +643,15 @@ private fun GoalCountdownCard(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val bgModel: Any = remember(bgPhotoPath) {
+    val bgModel: Any = remember(context, bgPhotoPath) {
         if (bgPhotoPath.isBlank()) {
             R.drawable.bg_goal_default
         } else {
-            LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
-                ?: R.drawable.bg_goal_default
+            ImageRequest.Builder(context)
+                .data(LocalPhotoManager.resolveFile(context, bgPhotoPath))
+                .error(R.drawable.bg_goal_default)
+                .fallback(R.drawable.bg_goal_default)
+                .build()
         }
     }
 

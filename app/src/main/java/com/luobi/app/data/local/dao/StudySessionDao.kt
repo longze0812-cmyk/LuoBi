@@ -25,6 +25,9 @@ interface StudySessionDao {
     )
     fun observeSessionsInRange(startEpochDay: Long, endEpochDay: Long): Flow<List<StudySessionEntity>>
 
+    @Query("SELECT COUNT(*) FROM study_sessions")
+    suspend fun countAllSessions(): Int
+
     @Query("SELECT COUNT(*) FROM study_sessions WHERE subjectId = :subjectId")
     suspend fun countSessionsForSubject(subjectId: Long): Int
 

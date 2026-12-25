@@ -167,7 +167,8 @@ object GoalPosterRenderer {
                 val outDir = File(picRoot, "LuoBi").apply { if (!exists()) mkdirs() }
                 val outFile = File(outDir, fileName)
                 FileOutputStream(outFile).use { fos ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_EXPORT_QUALITY, fos)
+                    val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_EXPORT_QUALITY, fos)
+                    if (!ok) throw IllegalStateException("图片编码写入失败")
                     fos.flush()
                 }
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("image/jpeg"), null)
@@ -206,7 +207,8 @@ object GoalPosterRenderer {
             }
             val outFile = File(dir, "luobi_goal_poster_${System.currentTimeMillis()}.jpg")
             FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_EXPORT_QUALITY, fos)
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_EXPORT_QUALITY, fos)
+                if (!ok) return@withContext false
                 fos.flush()
             }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
@@ -218,7 +220,9 @@ object GoalPosterRenderer {
             val chooser = Intent.createChooser(sendIntent, "分享倒计时海报").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(chooser)
+            withContext(Dispatchers.Main) {
+                context.startActivity(chooser)
+            }
             true
         } catch (_: Exception) {
             false
@@ -235,29 +239,38 @@ object GoalPosterRenderer {
     fun renderPosterBitmap(context: Context, spec: GoalPosterSpec): Bitmap {
         val w = spec.aspect.widthPx
         val h = spec.aspect.heightPx
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-
+        // 先采样解码背景，再创建目标高清画布，减少峰值内存占用；异常路径规范回收 Bitmap
         val bgBitmap = loadBackgroundBitmapSafe(context, spec.bgPhotoRelativePath, w, h)
-        val hasPhoto = bgBitmap != null
+        val bmp = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        } catch (t: Throwable) {
+            bgBitmap?.recycle()
+            throw t
+        }
+        try {
+            val canvas = Canvas(bmp)
+            val hasPhoto = bgBitmap != null
 
-        if (bgBitmap != null) {
-            drawCenterCroppedBitmap(canvas, bgBitmap, w.toFloat(), h.toFloat())
-            bgBitmap.recycle()
+            if (bgBitmap != null) {
+                try {
+                    drawCenterCroppedBitmap(canvas, bgBitmap, w.toFloat(), h.toFloat())
+                } finally {
+                    bgBitmap.recycle()
+                }
 
-            val (topA, midA, botA) = scrimAlphasForLevel(spec.scrimLevel)
-            val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f,
-                    0f,
-                    0f,
-                    h.toFloat(),
-                    intArrayOf(
-                        Color.argb((topA * 255).roundToInt(), 20, 18, 15),
-                        Color.argb((midA * 255).roundToInt(), 22, 19, 16),
-                        Color.argb((botA * 255).roundToInt(), 16, 14, 11),
-                    ),
-                    floatArrayOf(0f, 0.45f, 1f),
+                val (topA, midA, botA) = scrimAlphasForLevel(spec.scrimLevel)
+                val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f,
+                        0f,
+                        0f,
+                        h.toFloat(),
+                        intArrayOf(
+                            Color.argb((topA * 255).roundToInt(), 20, 18, 15),
+                            Color.argb((midA * 255).roundToInt(), 22, 19, 16),
+                            Color.argb((botA * 255).roundToInt(), 16, 14, 11),
+                        ),
+                        floatArrayOf(0f, 0.45f, 1f),
                     Shader.TileMode.CLAMP,
                 )
             }
@@ -501,9 +514,13 @@ object GoalPosterRenderer {
                 sealRect.centerY() + 9f,
                 brandPaint,
             )
-        }
+            }
 
-        return bmp
+            return bmp
+        } catch (t: Throwable) {
+            bmp.recycle()
+            throw t
+        }
     }
 
     private fun loadBackgroundBitmapSafe(
@@ -522,16 +539,26 @@ object GoalPosterRenderer {
         return decodeDefaultGoalBackground(context, reqWidth, reqHeight)
     }
 
+    private fun computeSafeInSampleSize(outW: Int, outH: Int, reqW: Int, reqH: Int): Int {
+        var inSample = 1
+        val maxTargetLongEdge = max(reqW, reqH) * 2
+        while (
+            (outW / (inSample * 2) >= reqW && outH / (inSample * 2) >= reqH) ||
+            max(outW, outH) / inSample > maxTargetLongEdge
+        ) {
+            inSample *= 2
+        }
+        return inSample
+    }
+
     private fun decodeFileSampled(path: String, reqWidth: Int, reqHeight: Int): Bitmap? {
+        var inSample = 1
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-            var inSample = 1
-            while (bounds.outWidth / (inSample * 2) >= reqWidth && bounds.outHeight / (inSample * 2) >= reqHeight) {
-                inSample *= 2
-            }
+            inSample = computeSafeInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = inSample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -540,7 +567,7 @@ object GoalPosterRenderer {
         } catch (_: OutOfMemoryError) {
             try {
                 val opts = BitmapFactory.Options().apply {
-                    inSampleSize = 2
+                    inSampleSize = (inSample * 2).coerceAtLeast(2)
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
                 BitmapFactory.decodeFile(path, opts)
@@ -553,15 +580,13 @@ object GoalPosterRenderer {
     }
 
     private fun decodeDefaultGoalBackground(context: Context, reqWidth: Int, reqHeight: Int): Bitmap? {
+        var inSample = 1
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeResource(context.resources, R.drawable.bg_goal_default, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-            var inSample = 1
-            while (bounds.outWidth / (inSample * 2) >= reqWidth && bounds.outHeight / (inSample * 2) >= reqHeight) {
-                inSample *= 2
-            }
+            inSample = computeSafeInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = inSample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -570,7 +595,7 @@ object GoalPosterRenderer {
         } catch (_: OutOfMemoryError) {
             try {
                 val opts = BitmapFactory.Options().apply {
-                    inSampleSize = 2
+                    inSampleSize = (inSample * 2).coerceAtLeast(2)
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
                 BitmapFactory.decodeResource(context.resources, R.drawable.bg_goal_default, opts)

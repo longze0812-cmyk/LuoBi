@@ -134,7 +134,8 @@ object LocalPhotoManager {
         if (relativePath.isBlank()) return
         try {
             val file = resolveFile(context, relativePath)
-            if (file.exists() && file.canonicalPath.startsWith(photosDir(context).canonicalPath)) {
+            val basePrefix = photosDir(context).canonicalPath + File.separator
+            if (file.exists() && file.canonicalPath.startsWith(basePrefix)) {
                 file.delete()
             }
         } catch (_: Exception) {

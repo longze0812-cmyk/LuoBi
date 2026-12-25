@@ -27,10 +27,12 @@ data class TimerSnapshot(
     val segmentStartWallMs: Long = 0L,
     val bootCount: Int = -1,
     val sessionStartWallMs: Long = 0L,
+    val lastActiveWallMs: Long = 0L,
+    val completionNotified: Boolean = false,
 ) {
     /**
      * 使用单调时钟 SystemClock.elapsedRealtime()（息屏/Doze 下照常递增且不受系统改时间影响）
-     * 计算精确已专注毫秒数；若设备发生重启（BOOT_COUNT 变化），平滑回退至墙上时钟差值。
+     * 计算精确已专注毫秒数；若设备发生重启（BOOT_COUNT 变化或单调时钟回绕），平滑回退至墙上时钟差值。
      */
     fun computeElapsedMs(
         nowElapsedRealtimeMs: Long = SystemClock.elapsedRealtime(),
@@ -49,8 +51,13 @@ data class TimerSnapshot(
             }
 
             TimerStatus.RUNNING -> {
-                val sameBoot = bootCount >= 0 && currentBootCount == bootCount &&
-                    nowElapsedRealtimeMs >= segmentStartElapsedRealtimeMs
+                val sameBoot = when {
+                    bootCount >= 0 && currentBootCount >= 0 ->
+                        currentBootCount == bootCount && nowElapsedRealtimeMs >= segmentStartElapsedRealtimeMs
+                    else ->
+                        // 部分受限 ROM 无法读取 BOOT_COUNT 时，只要单调时钟未倒退仍优先采用单调时钟
+                        segmentStartElapsedRealtimeMs > 0L && nowElapsedRealtimeMs >= segmentStartElapsedRealtimeMs
+                }
                 val segmentMs = if (sameBoot) {
                     nowElapsedRealtimeMs - segmentStartElapsedRealtimeMs
                 } else {
@@ -92,13 +99,15 @@ class TimerStateStore(private val context: Context) {
             segmentStartWallMs = prefs.getLong(KEY_SEG_WALL_MS, 0L),
             bootCount = prefs.getInt(KEY_BOOT_COUNT, -1),
             sessionStartWallMs = prefs.getLong(KEY_SESSION_START_WALL_MS, 0L),
+            lastActiveWallMs = prefs.getLong(KEY_LAST_ACTIVE_WALL_MS, 0L),
+            completionNotified = prefs.getBoolean(KEY_COMPLETION_NOTIFIED, false),
         )
     }
 
     /**
-     * 同步提交磁盘，确保进程被系统回收或用户划掉前状态 100% 落盘。
+     * 通过 apply() 立即更新内存快照并异步落盘，避免主线程同步 commit() 造成掉帧或 StrictMode 告警。
      */
-    fun writeSync(snapshot: TimerSnapshot) {
+    fun write(snapshot: TimerSnapshot) {
         prefs.edit()
             .putString(KEY_STATUS, snapshot.status.name)
             .putString(KEY_MODE, snapshot.mode.name)
@@ -110,7 +119,9 @@ class TimerStateStore(private val context: Context) {
             .putLong(KEY_SEG_WALL_MS, snapshot.segmentStartWallMs)
             .putInt(KEY_BOOT_COUNT, snapshot.bootCount)
             .putLong(KEY_SESSION_START_WALL_MS, snapshot.sessionStartWallMs)
-            .commit()
+            .putLong(KEY_LAST_ACTIVE_WALL_MS, snapshot.lastActiveWallMs)
+            .putBoolean(KEY_COMPLETION_NOTIFIED, snapshot.completionNotified)
+            .apply()
     }
 
     companion object {
@@ -128,5 +139,7 @@ class TimerStateStore(private val context: Context) {
         private const val KEY_SEG_WALL_MS = "seg_wall_ms"
         private const val KEY_BOOT_COUNT = "boot_count"
         private const val KEY_SESSION_START_WALL_MS = "session_start_wall_ms"
+        private const val KEY_LAST_ACTIVE_WALL_MS = "last_active_wall_ms"
+        private const val KEY_COMPLETION_NOTIFIED = "completion_notified"
     }
 }

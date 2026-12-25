@@ -58,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -155,6 +156,13 @@ fun CalendarScheduleTab(
 
     var gridMode by remember { mutableStateOf(CalendarGridMode.MONTH) }
     var visibleMonth by remember { mutableStateOf(YearMonth.from(selectedDate)) }
+    // 从卡点池跨月跳转源日期时同步翻到对应月份
+    LaunchedEffect(selectedDate) {
+        val targetMonth = YearMonth.from(selectedDate)
+        if (visibleMonth != targetMonth) {
+            visibleMonth = targetMonth
+        }
+    }
     var todoFilter by remember { mutableStateOf(DayTodoFilter.ALL) }
     var focusBreakdownExpanded by remember { mutableStateOf(false) }
     var showAddSparkDialog by remember { mutableStateOf(false) }

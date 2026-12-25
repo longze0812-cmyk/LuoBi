@@ -71,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,10 +172,10 @@ fun ResourcesScreen(
     val reduceMotion = rememberReduceMotion()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var currentFolderId by remember { mutableStateOf<Long?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedSubjectFilterId by remember { mutableStateOf<Long?>(null) }
-    var pinnedExpanded by remember { mutableStateOf(false) }
+    var currentFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedSubjectFilterId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pinnedExpanded by rememberSaveable { mutableStateOf(false) }
 
     var showCreateMenuSheet by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -255,15 +256,15 @@ fun ResourcesScreen(
         items.filter { it.folderId == currentFolderId }
     }
 
-    // 统计各文件夹下的直属条目数
+    // O(F + I) 统计各文件夹下的直属条目数，避免嵌套遍历
     val itemCountByFolder = remember(items, folders) {
-        val map = mutableMapOf<Long, Int>()
-        folders.forEach { folder ->
-            val subCount = folders.count { it.parentId == folder.id }
-            val fileCount = items.count { it.folderId == folder.id }
-            map[folder.id] = subCount + fileCount
+        val childFolderCounts = folders.mapNotNull { it.parentId }.groupingBy { it }.eachCount()
+        val itemCounts = items.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
+        buildMap(folders.size) {
+            for (folder in folders) {
+                put(folder.id, (childFolderCounts[folder.id] ?: 0) + (itemCounts[folder.id] ?: 0))
+            }
         }
-        map
     }
 
     val isEntireLibraryEmpty = folders.isEmpty() && items.isEmpty()
@@ -1509,24 +1510,34 @@ fun ResourceItemCard(
 
                     Spacer(modifier = Modifier.height(if (compact) 2.dp else 3.dp))
 
-                    // 严格防泄露：列表页绝不展示任何加锁私密项正文（无论是否处于已解锁内存态，列表始终克制隐藏，仅进入详情页防截屏展示！）
-                    val subtitleText = when {
-                        item.isLocked -> "私密内容，验证后查看"
-                        item.type == ResourceTypes.PDF -> {
-                            val sizeStr = if (item.fileSizeBytes > 0) " · ${LocalResourceManager.formatFileSize(item.fileSizeBytes)}" else ""
-                            "PDF 文档$sizeStr"
+                    // 严格防泄露：列表页绝不展示任何加锁私密项正文，同时 remember 缓存正则摘要避免滑动重复计算
+                    val subtitleText = remember(
+                        item.id,
+                        item.type,
+                        item.isLocked,
+                        item.fileSizeBytes,
+                        item.localRelativePath,
+                        item.url,
+                        item.content,
+                    ) {
+                        when {
+                            item.isLocked -> "私密内容，验证后查看"
+                            item.type == ResourceTypes.PDF -> {
+                                val sizeStr = if (item.fileSizeBytes > 0) " · ${LocalResourceManager.formatFileSize(item.fileSizeBytes)}" else ""
+                                "PDF 文档$sizeStr"
+                            }
+                            item.type == ResourceTypes.WORD -> {
+                                val ext = if (item.localRelativePath.lowercase().endsWith(".doc")) "Word (.doc)" else "Word (.docx)"
+                                val sizeStr = if (item.fileSizeBytes > 0) " · ${LocalResourceManager.formatFileSize(item.fileSizeBytes)}" else ""
+                                "$ext$sizeStr"
+                            }
+                            item.type == ResourceTypes.LINK -> {
+                                val host = LocalResourceManager.extractHostDisplay(item.url)
+                                val cleanNote = sanitizeResourcePreviewSnippet(item.content)
+                                if (cleanNote.isNotBlank()) "$host · $cleanNote" else host
+                            }
+                            else -> sanitizeResourcePreviewSnippet(item.content).ifBlank { "空白纯文字文档" }
                         }
-                        item.type == ResourceTypes.WORD -> {
-                            val ext = if (item.localRelativePath.lowercase().endsWith(".doc")) "Word (.doc)" else "Word (.docx)"
-                            val sizeStr = if (item.fileSizeBytes > 0) " · ${LocalResourceManager.formatFileSize(item.fileSizeBytes)}" else ""
-                            "$ext$sizeStr"
-                        }
-                        item.type == ResourceTypes.LINK -> {
-                            val host = LocalResourceManager.extractHostDisplay(item.url)
-                            val cleanNote = sanitizeResourcePreviewSnippet(item.content)
-                            if (cleanNote.isNotBlank()) "$host · $cleanNote" else host
-                        }
-                        else -> sanitizeResourcePreviewSnippet(item.content).ifBlank { "空白纯文字文档" }
                     }
                     Text(
                         text = subtitleText,
