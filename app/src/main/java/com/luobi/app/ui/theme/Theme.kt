@@ -23,14 +23,19 @@ import com.luobi.app.ui.motion.readSystemReduceMotion
 fun luobiOutlinedTextFieldColors(
     containerColor: Color = Color.Transparent,
 ): TextFieldColors = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = LuoBiColors.InkPrimary,
+    unfocusedTextColor = LuoBiColors.InkPrimary,
+    disabledTextColor = LuoBiColors.InkMuted,
     focusedBorderColor = LuoBiColors.AccentPine,
     unfocusedBorderColor = LuoBiColors.DividerStroke,
     focusedContainerColor = containerColor,
     unfocusedContainerColor = containerColor,
     focusedPlaceholderColor = LuoBiColors.InputPlaceholder,
     unfocusedPlaceholderColor = LuoBiColors.InputPlaceholder,
+    disabledPlaceholderColor = LuoBiColors.InputPlaceholder,
     focusedLabelColor = LuoBiColors.AccentPine,
-    unfocusedLabelColor = LuoBiColors.InkSecondary.copy(alpha = 0.72f),
+    unfocusedLabelColor = LuoBiColors.InkSecondary.copy(alpha = 0.55f),
+    disabledLabelColor = LuoBiColors.InputPlaceholder,
     cursorColor = LuoBiColors.AccentPine,
 )
 

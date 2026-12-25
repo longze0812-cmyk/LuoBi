@@ -495,7 +495,7 @@ fun ResourcesScreen(
                     placeholder = {
                         Text(
                             "搜索标题、文件夹或公开笔记",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(color = Color.Unspecified),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

@@ -41,7 +41,7 @@ val LuoBiTypography = Typography(
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 23.sp,
-        color = LuoBiColors.InkPrimary,
+        // 不硬编码 color，使 OutlinedTextField 的 placeholder/label 等可正常继承 LocalContentColor（普通页面由 onSurface/onBackground 提供 InkPrimary）
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,

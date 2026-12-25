@@ -12,7 +12,7 @@ object LuoBiColors {
     val InkPrimary = Color(0xFF28231D)      // 主文字（松烟墨）
     val InkSecondary = Color(0xFF786D61)    // 次级文字（暖褐灰）
     val InkMuted = Color(0xFFA09588)        // 弱化文字/辅助说明
-    val InputPlaceholder = Color(0xFF786D61).copy(alpha = 0.40f) // 输入框占位提示（半透明，区分已填写内容）
+    val InputPlaceholder = Color(0xFF786D61).copy(alpha = 0.45f) // 输入框占位提示（半透明，明确区分已填写内容）
 
     val AccentPine = Color(0xFF2F5243)      // 主强调色（黛青/深墨绿）
     val AccentPineSoft = Color(0xFFE4ECE8)  // 黛青极浅底
