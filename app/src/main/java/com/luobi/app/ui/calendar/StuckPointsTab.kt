@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -49,7 +49,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,6 +81,7 @@ import com.luobi.app.ui.components.subjectColorOptionOf
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -710,7 +710,7 @@ private fun StuckPointEditorBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
         ) {
@@ -742,12 +742,7 @@ private fun StuckPointEditorBottomSheet(
                 label = { Text("卡点描述") },
                 placeholder = { Text("例如：二重积分极坐标换元偏心圆上下限易错") },
                 maxLines = 3,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             if (activeSubjects.isNotEmpty()) {
@@ -824,12 +819,7 @@ private fun StuckPointEditorBottomSheet(
                 placeholder = { Text("出自哪道真题、卡在具体哪一步？") },
                 minLines = 2,
                 maxLines = 4,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -842,12 +832,7 @@ private fun StuckPointEditorBottomSheet(
                 placeholder = { Text("复盘错因、核心突破口或通用解题模板…") },
                 minLines = 3,
                 maxLines = 6,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(14.dp))

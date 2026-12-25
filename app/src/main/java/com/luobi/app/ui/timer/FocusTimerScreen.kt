@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -56,7 +56,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -112,6 +111,7 @@ import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -239,7 +239,7 @@ fun FocusTimerScreen(
             .fillMaxSize()
             .background(LuoBiColors.PaperBackground)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .luobiSafeNavBarPadding(),
     ) {
         // 顶部栏：返回 + 科目选择胶囊 + 「资料」速查抽屉入口 + 「+」闪念速记
         Row(
@@ -1055,10 +1055,7 @@ private fun CustomMinutesDialog(
                 onValueChange = { s -> input = s.filter { it.isDigit() }.take(3) },
                 label = { Text("分钟数（1–240）") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                ),
+                colors = luobiOutlinedTextFieldColors(),
             )
         },
         confirmButton = {
@@ -1093,7 +1090,7 @@ private fun SubjectPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Text(
@@ -1176,7 +1173,7 @@ private fun SparkNoteBottomSheet(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .imePadding(),
         ) {
             Column(
@@ -1203,19 +1200,11 @@ private fun SparkNoteBottomSheet(
                     onValueChange = { content = it },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
-                        Text(
-                            text = "记下冒出的灵感、公式卡点或待查问题",
-                            color = LuoBiColors.InkMuted,
-                        )
+                        Text(text = "记下冒出的灵感、公式卡点或待查问题")
                     },
                     minLines = 2,
                     maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
@@ -1357,7 +1346,7 @@ private fun FinishSessionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -1381,18 +1370,10 @@ private fun FinishSessionSheet(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("简短备注（选填）") },
                 placeholder = {
-                    Text(
-                        text = "例如：完成二重积分 8 道例题",
-                        color = LuoBiColors.InkMuted,
-                    )
+                    Text(text = "例如：完成二重积分 8 道例题")
                 },
                 maxLines = 3,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
             Spacer(modifier = Modifier.height(16.dp))
             Surface(
@@ -1476,7 +1457,7 @@ private fun ManualBackfillBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -1672,12 +1653,7 @@ private fun ManualBackfillBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("自定义时长（1–600 分钟）") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -1699,18 +1675,10 @@ private fun ManualBackfillBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("补录备注（选填）") },
                 placeholder = {
-                    Text(
-                        text = "例如：在图书馆纸质刷题",
-                        color = LuoBiColors.InkMuted,
-                    )
+                    Text(text = "例如：在图书馆纸质刷题")
                 },
                 maxLines = 2,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1758,7 +1726,7 @@ private fun SessionHistoryBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Text(
@@ -1950,20 +1918,14 @@ private fun EditSessionDialog(
                     onValueChange = { durationMinutesText = it.filter { ch -> ch.isDigit() }.take(3) },
                     label = { Text("专注时长（分钟）") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(),
                 )
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
                     label = { Text("备注") },
                     maxLines = 3,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(),
                 )
             }
         },

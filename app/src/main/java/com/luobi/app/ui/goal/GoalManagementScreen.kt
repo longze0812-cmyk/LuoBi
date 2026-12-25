@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,7 +54,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -89,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.luobi.app.R
 import com.luobi.app.data.local.GoalEntity
 import com.luobi.app.data.local.LocalPhotoManager
 import com.luobi.app.ui.components.LocalTodayDate
@@ -98,6 +98,7 @@ import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 import java.io.File
@@ -116,6 +117,7 @@ private val GOAL_TITLE_PRESETS = listOf(
 )
 
 private val STUDIO_MOTTO_PRESETS = listOf(
+    "风雪压我两三年，我笑轻晴雪如棉",
     "静水流深，一日一进",
     "道阻且长，行则将至",
     "把今天的事做好，明天自有答案",
@@ -129,8 +131,8 @@ private val STUDIO_MOTTO_PRESETS = listOf(
 /**
  * 独立的「长期目标与照片倒计时」专属页面：
  * - 点击首页「设定一个长期目标」或已有倒计时卡片直接进入，无需绕路「书房设置」
- * - 支持挑选手机相册照片/拍照作为倒计时背景，首页卡片与高清海报同步呈现
- * - 支持一键将照片倒计时海报保存到手机相册（Pictures/LuoBi）或直接分享发朋友圈/设锁屏壁纸
+ * - 内置默认励志背景图，亦支持挑选手机相册照片/拍照替换，首页卡片与高清海报同步呈现
+ * - 支持一键将照片倒计时海报保存到手机相册（Pictures/LuoBi）或直接分享/设锁屏壁纸
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -356,7 +358,7 @@ fun GoalManagementScreen(
             .fillMaxSize()
             .background(LuoBiColors.PaperBackground)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .luobiSafeNavBarPadding()
             .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -383,7 +385,7 @@ fun GoalManagementScreen(
                             color = LuoBiColors.InkPrimary,
                         )
                         Text(
-                            text = "设张心仪背景照 · 一键存图发朋友圈",
+                            text = "设张心仪背景照 · 一键导出高清海报",
                             style = MaterialTheme.typography.labelSmall,
                             color = LuoBiColors.InkSecondary,
                         )
@@ -497,7 +499,7 @@ fun GoalManagementScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 一键保存到相册（发朋友圈） + 直接分享按钮
+                // 一键保存到相册 + 直接分享按钮
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -513,7 +515,7 @@ fun GoalManagementScreen(
                                     val res = GoalPosterRenderer.savePosterToGallery(context, currentPosterSpec)
                                     isExportingPoster = false
                                     if (res.success) {
-                                        snackbarHostState.showSnackbar("已保存到手机相册（Pictures/LuoBi），可直接发朋友圈")
+                                        snackbarHostState.showSnackbar("已保存到手机相册（Pictures/LuoBi）")
                                     } else {
                                         snackbarHostState.showSnackbar(res.errorMessage ?: "保存失败，请重试")
                                     }
@@ -543,7 +545,7 @@ fun GoalManagementScreen(
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isExportingPoster) "生成海报中…" else "保存到相册（发朋友圈）",
+                                text = if (isExportingPoster) "生成海报中…" else "保存到相册",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = LuoBiColors.CardIvory,
                                 fontWeight = FontWeight.Medium,
@@ -697,37 +699,48 @@ fun GoalManagementScreen(
                             }
                         }
 
-                        if (bgPhotoPath.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.65f))
-                            Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = LuoBiColors.DividerStroke.copy(alpha = 0.65f))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                            // 同步预览首页顶部的照片倒计时条实际效果，调遮罩浓淡时所见即所得
+                        // 同步预览首页顶部的照片倒计时条实际效果，默认励志背景与自定义照片均可实时调遮罩浓淡
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Text(
                                 text = "首页卡片实时效果",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LuoBiColors.InkMuted,
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            HomeGoalMiniPreviewStrip(
-                                title = effectiveTitle,
-                                motto = motto.trim().ifBlank { "静水流深，一日一进" },
-                                daysRemaining = daysRemaining,
-                                bgPhotoPath = bgPhotoPath,
-                                scrimLevel = scrimLevel,
+                            Text(
+                                text = if (bgPhotoPath.isBlank()) "当前：默认背景" else "当前：自定义照片",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuoBiColors.InkMuted,
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        HomeGoalMiniPreviewStrip(
+                            title = effectiveTitle,
+                            motto = motto.trim().ifBlank { "静水流深，一日一进" },
+                            daysRemaining = daysRemaining,
+                            bgPhotoPath = bgPhotoPath,
+                            scrimLevel = scrimLevel,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "背景遮罩浓淡（衬托文字）",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = LuoBiColors.InkPrimary,
-                                )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "背景遮罩浓淡（衬托文字）",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LuoBiColors.InkPrimary,
+                            )
+                            if (bgPhotoPath.isNotBlank()) {
                                 TextButton(
                                     onClick = {
                                         haptic.confirm()
@@ -743,39 +756,39 @@ fun GoalManagementScreen(
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = "恢复暖纸底",
+                                        text = "恢复默认背景",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = LuoBiColors.InkSecondary,
                                     )
                                 }
                             }
+                        }
 
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                listOf(0 to "清透", 1 to "适中", 2 to "深邃").forEach { (level, label) ->
-                                    val selected = scrimLevel == level
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(if (selected) LuoBiColors.AccentPine else LuoBiColors.SecondaryFill)
-                                            .luobiPressFeedback {
-                                                haptic.confirm()
-                                                scrimLevel = level
-                                            }
-                                            .padding(vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) LuoBiColors.CardIvory else LuoBiColors.InkSecondary,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                    }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(0 to "清透", 1 to "适中", 2 to "深邃").forEach { (level, label) ->
+                                val selected = scrimLevel == level
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (selected) LuoBiColors.AccentPine else LuoBiColors.SecondaryFill)
+                                        .luobiPressFeedback {
+                                            haptic.confirm()
+                                            scrimLevel = level
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) LuoBiColors.CardIvory else LuoBiColors.InkSecondary,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
                                 }
                             }
                         }
@@ -869,12 +882,7 @@ fun GoalManagementScreen(
                             label = { Text("长期目标名称 *") },
                             placeholder = { Text("如：2027 考研初试 / 梦校上岸") },
                             singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = LuoBiColors.AccentPine,
-                                unfocusedBorderColor = LuoBiColors.DividerStroke,
-                                focusedContainerColor = LuoBiColors.PaperBackground,
-                                unfocusedContainerColor = LuoBiColors.PaperBackground,
-                            ),
+                            colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.PaperBackground),
                         )
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -937,12 +945,7 @@ fun GoalManagementScreen(
                                 modifier = Modifier.weight(0.75f),
                                 label = { Text("还有几天") },
                                 singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = LuoBiColors.AccentPine,
-                                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                                    focusedContainerColor = LuoBiColors.PaperBackground,
-                                    unfocusedContainerColor = LuoBiColors.PaperBackground,
-                                ),
+                                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.PaperBackground),
                             )
                         }
 
@@ -1038,12 +1041,7 @@ fun GoalManagementScreen(
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = { Text("静水流深，一日一进") },
                             maxLines = 2,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = LuoBiColors.AccentPine,
-                                unfocusedBorderColor = LuoBiColors.DividerStroke,
-                                focusedContainerColor = LuoBiColors.PaperBackground,
-                                unfocusedContainerColor = LuoBiColors.PaperBackground,
-                            ),
+                            colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.PaperBackground),
                         )
                     }
                 }
@@ -1243,16 +1241,20 @@ private fun GoalPosterPreviewCanvas(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val bgFile = remember(spec.bgPhotoRelativePath) {
-        if (spec.bgPhotoRelativePath.isBlank()) null
-        else LocalPhotoManager.resolveFile(context, spec.bgPhotoRelativePath).takeIf { it.exists() }
+    val bgModel: Any = remember(spec.bgPhotoRelativePath) {
+        if (spec.bgPhotoRelativePath.isBlank()) {
+            R.drawable.bg_goal_default
+        } else {
+            LocalPhotoManager.resolveFile(context, spec.bgPhotoRelativePath).takeIf { it.exists() }
+                ?: R.drawable.bg_goal_default
+        }
     }
-    val hasPhoto = bgFile != null
+    val hasPhoto = true
     val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(spec.scrimLevel)
 
-    val primaryText = if (hasPhoto) Color(0xFFFFFDF9) else LuoBiColors.InkPrimary
-    val secondaryText = if (hasPhoto) Color(0xFFF4EEE4).copy(alpha = 0.88f) else LuoBiColors.InkSecondary
-    val numberColor = if (hasPhoto) Color(0xFFFFFDF9) else LuoBiColors.StampVermilion
+    val primaryText = Color(0xFFFFFDF9)
+    val secondaryText = Color(0xFFF4EEE4).copy(alpha = 0.88f)
+    val numberColor = Color(0xFFFFFDF9)
 
     Surface(
         modifier = modifier,
@@ -1262,47 +1264,33 @@ private fun GoalPosterPreviewCanvas(
         shadowElevation = 2.dp,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (bgFile != null) {
-                AsyncImage(
-                    model = bgFile,
-                    contentDescription = "倒计时背景预览",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color(0xFF14120F).copy(alpha = topA),
-                                0.45f to Color(0xFF161310).copy(alpha = midA),
-                                1f to Color(0xFF100E0B).copy(alpha = botA),
-                            ),
+            AsyncImage(
+                model = bgModel,
+                contentDescription = "倒计时背景预览",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color(0xFF14120F).copy(alpha = topA),
+                            0.45f to Color(0xFF161310).copy(alpha = midA),
+                            1f to Color(0xFF100E0B).copy(alpha = botA),
                         ),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(10.dp)
-                        .border(
-                            width = 0.8.dp,
-                            color = Color(0xFFFFFDF9).copy(alpha = 0.28f),
-                            shape = RoundedCornerShape(12.dp),
-                        ),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(LuoBiColors.PaperBackground)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(LuoBiColors.CardIvory)
-                        .border(1.dp, LuoBiColors.DividerStroke, RoundedCornerShape(12.dp))
-                        .padding(5.dp)
-                        .border(0.7.dp, LuoBiColors.SecondaryFill, RoundedCornerShape(9.dp)),
-                )
-            }
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp)
+                    .border(
+                        width = 0.8.dp,
+                        color = Color(0xFFFFFDF9).copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(12.dp),
+                    ),
+            )
 
             Column(
                 modifier = Modifier
@@ -1452,9 +1440,14 @@ private fun HomeGoalMiniPreviewStrip(
     scrimLevel: Int,
 ) {
     val context = LocalContext.current
-    val bgFile = remember(bgPhotoPath) {
-        LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
-    } ?: return
+    val bgModel: Any = remember(bgPhotoPath) {
+        if (bgPhotoPath.isBlank()) {
+            R.drawable.bg_goal_default
+        } else {
+            LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
+                ?: R.drawable.bg_goal_default
+        }
+    }
     val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(scrimLevel)
     val shadow = Shadow(
         color = Color.Black.copy(alpha = 0.45f),
@@ -1471,7 +1464,7 @@ private fun HomeGoalMiniPreviewStrip(
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
-            model = bgFile,
+            model = bgModel,
             contentDescription = "首页卡片效果预览",
             contentScale = ContentScale.Crop,
             modifier = Modifier.matchParentSize(),

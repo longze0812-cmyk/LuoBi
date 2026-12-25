@@ -21,6 +21,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
+import com.luobi.app.R
 import com.luobi.app.data.local.LocalPhotoManager
 import com.luobi.app.ui.components.chineseWeekdayName
 import kotlinx.coroutines.Dispatchers
@@ -41,8 +42,8 @@ enum class GoalPosterAspect(
     val heightPx: Int,
     val previewAspectRatio: Float,
 ) {
-    PORTRAIT_3_4("3:4", "3:4 海报", "朋友圈 / 小红书", 1080, 1440, 3f / 4f),
-    SQUARE_1_1("1:1", "1:1 方图", "朋友圈单图", 1080, 1080, 1f),
+    PORTRAIT_3_4("3:4", "3:4 海报", "竖版海报", 1080, 1440, 3f / 4f),
+    SQUARE_1_1("1:1", "1:1 方图", "方形卡片", 1080, 1080, 1f),
     WALLPAPER_9_16("9:16", "9:16 壁纸", "手机锁屏激励", 1080, 1920, 9f / 16f),
     ;
 
@@ -91,7 +92,7 @@ data class PosterSaveResult(
 /**
  * 离线倒计时海报渲染与系统相册导出引擎：
  * - 精准动态测高排版，任意长标题/3行寄语/3种画幅均绝不重叠压字
- * - 95% 高品质 JPEG 导出，清晰度高、写入快、发朋友圈抗二次压缩发糊
+ * - 95% 高品质 JPEG 导出，清晰度高、写入快、保存与分享均抗二次压缩发糊
  * - Android 10+ 通过 MediaStore 直接存入 Pictures/LuoBi 相册，无需敏感存储权限弹窗
  */
 object GoalPosterRenderer {
@@ -185,7 +186,7 @@ object GoalPosterRenderer {
     }
 
     /**
-     * 渲染高清海报至缓存并通过系统分享面板发出（可直接发朋友圈、微信好友或存图）。
+     * 渲染高清海报至缓存并通过系统分享面板发出（支持分享好友或存图）。
      */
     suspend fun sharePosterImage(
         context: Context,
@@ -511,12 +512,20 @@ object GoalPosterRenderer {
         reqWidth: Int,
         reqHeight: Int,
     ): Bitmap? {
-        if (relativePath.isBlank()) return null
-        val file = LocalPhotoManager.resolveFile(context, relativePath)
-        if (!file.exists()) return null
+        if (relativePath.isNotBlank()) {
+            val file = LocalPhotoManager.resolveFile(context, relativePath)
+            if (file.exists()) {
+                val custom = decodeFileSampled(file.absolutePath, reqWidth, reqHeight)
+                if (custom != null) return custom
+            }
+        }
+        return decodeDefaultGoalBackground(context, reqWidth, reqHeight)
+    }
+
+    private fun decodeFileSampled(path: String, reqWidth: Int, reqHeight: Int): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            BitmapFactory.decodeFile(path, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
             var inSample = 1
@@ -527,14 +536,44 @@ object GoalPosterRenderer {
                 inSampleSize = inSample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
+            BitmapFactory.decodeFile(path, opts)
         } catch (_: OutOfMemoryError) {
             try {
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = 2
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
+                BitmapFactory.decodeFile(path, opts)
+            } catch (_: Throwable) {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeDefaultGoalBackground(context: Context, reqWidth: Int, reqHeight: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(context.resources, R.drawable.bg_goal_default, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var inSample = 1
+            while (bounds.outWidth / (inSample * 2) >= reqWidth && bounds.outHeight / (inSample * 2) >= reqHeight) {
+                inSample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = inSample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeResource(context.resources, R.drawable.bg_goal_default, opts)
+        } catch (_: OutOfMemoryError) {
+            try {
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = 2
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeResource(context.resources, R.drawable.bg_goal_default, opts)
             } catch (_: Throwable) {
                 null
             }

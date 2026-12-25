@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,7 +47,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -89,8 +87,10 @@ import com.luobi.app.ui.components.formatDateTimeShort
 import com.luobi.app.ui.components.formatShortChineseDate
 import com.luobi.app.ui.components.subjectColorOptionOf
 import com.luobi.app.ui.motion.luobiPressFeedback
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 import java.io.File
@@ -438,10 +438,14 @@ fun TodoEditorBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .luobiSafeNavBarPadding(),
         ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -485,12 +489,7 @@ fun TodoEditorBottomSheet(
                 label = { Text("待办内容") },
                 placeholder = { Text("例如：完成高数二重积分 12 道例题") },
                 maxLines = 3,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -646,12 +645,7 @@ fun TodoEditorBottomSheet(
                 placeholder = { Text("记下题号、页码、易错点或复习步骤…") },
                 minLines = 2,
                 maxLines = 5,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -775,65 +769,69 @@ fun TodoEditorBottomSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // 保存按钮
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .luobiPressFeedback(enabled = title.isNotBlank()) {
-                        haptic.confirm()
-                        onSave(
-                            editingTodo,
-                            title.trim(),
-                            date,
-                            selectedSubjectId,
-                            isDone,
-                            note.trim(),
-                            isFirstThing,
-                            isStuckPoint,
-                            currentPhotoPaths,
-                            removedInitialPaths,
-                        )
-                        onDismiss()
-                    },
-                shape = RoundedCornerShape(14.dp),
-                color = if (title.isNotBlank()) LuoBiColors.AccentPine else LuoBiColors.DividerStroke,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (editingTodo == null) "保存待办" else "保存修改",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = LuoBiColors.CardIvory,
-                    )
-                }
             }
 
-            if (editingTodo != null && onDelete != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Start,
+            // 底部保存操作区移出滚动容器，消除 100ms 滚动判定延迟并确保始终在安全区内可点
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .luobiPressFeedback(enabled = title.isNotBlank()) {
+                            haptic.confirm()
+                            onSave(
+                                editingTodo,
+                                title.trim(),
+                                date,
+                                selectedSubjectId,
+                                isDone,
+                                note.trim(),
+                                isFirstThing,
+                                isStuckPoint,
+                                currentPhotoPaths,
+                                removedInitialPaths,
+                            )
+                            onDismiss()
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (title.isNotBlank()) LuoBiColors.AccentPine else LuoBiColors.DividerStroke,
                 ) {
-                    TextButton(onClick = { showDeleteConfirm = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            tint = LuoBiColors.StampVermilion.copy(alpha = 0.85f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
+                    Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = "删除此待办",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LuoBiColors.StampVermilion.copy(alpha = 0.85f),
+                            text = if (editingTodo == null) "保存待办" else "保存修改",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LuoBiColors.CardIvory,
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(6.dp))
+                if (editingTodo != null && onDelete != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Start,
+                    ) {
+                        TextButton(onClick = { showDeleteConfirm = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = LuoBiColors.StampVermilion.copy(alpha = 0.85f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "删除此待办",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LuoBiColors.StampVermilion.copy(alpha = 0.85f),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -952,7 +950,7 @@ fun AllTodosScreen(
             .fillMaxSize()
             .background(LuoBiColors.PaperBackground)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .luobiSafeNavBarPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // 顶部栏

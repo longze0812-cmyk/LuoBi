@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -65,7 +64,6 @@ import com.luobi.app.data.repository.LuoBiRepository
 import com.luobi.app.security.SecretAccountPayload
 import com.luobi.app.security.SecretVaultManager
 import com.luobi.app.timer.FocusTimerController
-import com.luobi.app.timer.FocusTimerUiState
 import com.luobi.app.ui.analytics.AnalyticsScreen
 import com.luobi.app.ui.calendar.AllTodosScreen
 import com.luobi.app.ui.calendar.CalendarHubScreen
@@ -76,6 +74,7 @@ import com.luobi.app.ui.components.LocalTodayDate
 import com.luobi.app.ui.goal.GoalManagementScreen
 import com.luobi.app.ui.motion.LuoBiKeepAliveTabHost
 import com.luobi.app.ui.motion.LuoBiMotion
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.navigation.LuoBiDestination
 import com.luobi.app.ui.resources.ImportDocumentConfirmSheet
@@ -93,7 +92,6 @@ import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.LuoBiTheme
 import com.luobi.app.ui.timer.FocusTimerScreen
 import com.luobi.app.ui.today.TodayScreen
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -239,7 +237,7 @@ fun LuoBiAppRoot(
     val scope = rememberCoroutineScope()
     val reduceMotion = rememberReduceMotion()
 
-    var currentDestination by remember { mutableStateOf(LuoBiDestination.TODAY) }
+    val currentDestinationState = remember { mutableStateOf(LuoBiDestination.TODAY) }
     var overlayScreen by remember { mutableStateOf(OverlayScreen.NONE) }
     var goalReturnOverlay by remember { mutableStateOf(OverlayScreen.NONE) }
 
@@ -387,7 +385,6 @@ fun LuoBiAppRoot(
     val allWeeklyReviews by repository.observeAllWeeklyReviews().collectAsState(initial = emptyList())
     val allResourceFolders by repository.observeAllResourceFolders().collectAsState(initial = emptyList())
     val allResourceItems by repository.observeAllResourceItems().collectAsState(initial = emptyList())
-    val latestFirstThingReview by repository.observeLatestFirstThing(today).collectAsState(initial = null)
     // 注意：timerController.uiState 每秒刷新一次，不在此顶层 collect，避免专注走时触发底栏与其他 Tab 反复整树重组！
 
     val allSubjectsMap = remember(allSubjects) { allSubjects.associateBy { it.id } }
@@ -415,7 +412,6 @@ fun LuoBiAppRoot(
     val streakDays = remember(allSessions, today) {
         LuoBiRepository.calculateStreakDays(allSessions, today)
     }
-    val fallbackFirstThingDone = prefs.firstThingDoneEpochDay == todayEpoch
     val hasAnyData = allGroups.isNotEmpty() ||
         allSubjects.isNotEmpty() ||
         allSessions.isNotEmpty() ||
@@ -766,309 +762,269 @@ fun LuoBiAppRoot(
                 }
 
                 OverlayScreen.NONE -> {
-                    Scaffold(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(LuoBiColors.PaperBackground)
-                            .statusBarsPadding(),
-                        containerColor = LuoBiColors.PaperBackground,
-                        bottomBar = {
-                            LuoBiBottomBar(
-                                current = currentDestination,
-                                onSelect = { currentDestination = it },
+                    LuoBiMainTabsScaffold(
+                        currentDestinationState = currentDestinationState,
+                        todayContent = {
+                            TodayScreen(
+                                today = today,
+                                primaryGoal = primaryGoal,
+                                goalMotto = prefs.goalMotto,
+                                goalBgPhotoPath = prefs.goalBgPhotoPath,
+                                goalBgScrimLevel = prefs.goalBgScrimLevel,
+                                activeSubjects = activeSubjects,
+                                allSubjectsMap = allSubjectsMap,
+                                selectedSubjectId = prefs.selectedSubjectId,
+                                todayTotalSeconds = todayTotalSeconds,
+                                dailyGoalMinutes = prefs.dailyGoalMinutes,
+                                streakDays = streakDays,
+                                firstThingTodo = todayFirstThingTodo,
+                                todayReview = todayReview,
+                                todayTodos = todayTodos,
+                                photosByTodoId = photosByTodoId,
+                                timerFlow = timerController.uiState,
+                                isTodayVisibleProvider = {
+                                    currentDestinationState.value == LuoBiDestination.TODAY &&
+                                        overlayScreen == OverlayScreen.NONE
+                                },
+                                hapticsEnabled = prefs.hapticsEnabled,
+                                hasAnyHistoricalData = hasAnyData,
+                                showBackupOverdueBanner = prefs.backupReminderEnabled &&
+                                    hasAnyData &&
+                                    prefs.lastBackupMillis > 0L &&
+                                    (System.currentTimeMillis() - prefs.lastBackupMillis) >= 7L * 24L * 3600L * 1000L,
+                                onSelectSubject = { subjId ->
+                                    scope.launch { repository.setSelectedSubjectId(subjId) }
+                                },
+                                onStartSprintClick = { subj ->
+                                    if (subj != null) {
+                                        timerController.selectSubjectIfIdle(subj.id, subj.name)
+                                        overlayScreen = OverlayScreen.FOCUS_TIMER
+                                    } else {
+                                        overlayScreen = OverlayScreen.SUBJECTS
+                                    }
+                                },
+                                onResumeActiveTimerClick = {
+                                    overlayScreen = OverlayScreen.FOCUS_TIMER
+                                },
+                                onToggleFirstThing = {
+                                    scope.launch {
+                                        todayFirstThingTodo?.let { repository.toggleTodoDone(it) }
+                                    }
+                                },
+                                onEditFirstThingTodo = { todo ->
+                                    todoEditorRequest = todo to today
+                                },
+                                onOpenDailyReview = {
+                                    dailyReviewTargetDate = today
+                                },
+                                onToggleTodo = { todo ->
+                                    scope.launch { repository.toggleTodoDone(todo) }
+                                },
+                                onOpenTodoDetail = { todo ->
+                                    todoEditorRequest = todo to LocalDate.ofEpochDay(todo.dateEpochDay)
+                                },
+                                onOpenAddTodo = {
+                                    todoEditorRequest = null to today
+                                },
+                                onOpenAllTodos = {
+                                    overlayScreen = OverlayScreen.ALL_TODOS
+                                },
+                                onSubjectsClick = {
+                                    overlayScreen = OverlayScreen.SUBJECTS
+                                },
+                                onGoalClick = {
+                                    goalReturnOverlay = OverlayScreen.NONE
+                                    overlayScreen = OverlayScreen.GOAL
+                                },
+                                onSettingsClick = {
+                                    overlayScreen = OverlayScreen.SETTINGS
+                                },
                             )
                         },
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding),
-                        ) {
-                            // 懒加载保活切页容器：首次访问时加载，切换后保持各 Tab 滚动与计算缓存，点击底栏瞬间切换零重建卡顿
-                            LuoBiKeepAliveTabHost(
-                                current = currentDestination,
-                                modifier = Modifier.fillMaxSize(),
-                            ) { destination ->
-                                when (destination) {
-                                    LuoBiDestination.TODAY -> {
-                                        // 仅在「今日」页可见时按“秒级变化”订阅计时状态：
-                                        // 1) 切到其他标签页时隐藏今日页 0 重组；
-                                        // 2) 在今日页停留时由 5 次/秒降为最多 1 次/秒（减少 80% 无谓重组）。
-                                        val isTodayVisible = currentDestination == LuoBiDestination.TODAY
-                                        val todayTimerFlow = remember(timerController) {
-                                            timerController.uiState.distinctUntilChanged { old, new ->
-                                                old.status == new.status &&
-                                                    old.mode == new.mode &&
-                                                    old.subjectId == new.subjectId &&
-                                                    old.subjectName == new.subjectName &&
-                                                    old.displaySeconds == new.displaySeconds
-                                            }
-                                        }
-                                        val timerState = if (isTodayVisible) {
-                                            todayTimerFlow.collectAsState(initial = timerController.uiState.value).value
-                                        } else {
-                                            FocusTimerUiState()
-                                        }
-                                        TodayScreen(
-                                            today = today,
-                                            primaryGoal = primaryGoal,
-                                            goalMotto = prefs.goalMotto,
-                                            goalBgPhotoPath = prefs.goalBgPhotoPath,
-                                            goalBgScrimLevel = prefs.goalBgScrimLevel,
-                                            activeSubjects = activeSubjects,
-                                            allSubjectsMap = allSubjectsMap,
-                                            selectedSubjectId = prefs.selectedSubjectId,
-                                            todayTotalSeconds = todayTotalSeconds,
-                                            dailyGoalMinutes = prefs.dailyGoalMinutes,
-                                            streakDays = streakDays,
-                                            firstThingTodo = todayFirstThingTodo,
-                                            fallbackFirstThingText = latestFirstThingReview?.nextFirstThing,
-                                            fallbackFirstThingDone = fallbackFirstThingDone,
-                                            todayReview = todayReview,
-                                            todayTodos = todayTodos,
-                                            photosByTodoId = photosByTodoId,
-                                            timerState = timerState,
-                                            hapticsEnabled = prefs.hapticsEnabled,
-                                            hasAnyHistoricalData = hasAnyData,
-                                            showBackupOverdueBanner = prefs.backupReminderEnabled &&
-                                                hasAnyData &&
-                                                prefs.lastBackupMillis > 0L &&
-                                                (System.currentTimeMillis() - prefs.lastBackupMillis) >= 7L * 24L * 3600L * 1000L,
-                                            onSelectSubject = { subjId ->
-                                                scope.launch { repository.setSelectedSubjectId(subjId) }
-                                            },
-                                            onStartSprintClick = { subj ->
-                                                if (subj != null) {
-                                                    timerController.selectSubjectIfIdle(subj.id, subj.name)
-                                                    overlayScreen = OverlayScreen.FOCUS_TIMER
-                                                } else {
-                                                    overlayScreen = OverlayScreen.SUBJECTS
-                                                }
-                                            },
-                                            onResumeActiveTimerClick = {
-                                                overlayScreen = OverlayScreen.FOCUS_TIMER
-                                            },
-                                            onToggleFirstThing = {
-                                                scope.launch {
-                                                    if (todayFirstThingTodo != null) {
-                                                        repository.toggleTodoDone(todayFirstThingTodo)
-                                                    } else {
-                                                        repository.setFirstThingDoneForToday(today, !fallbackFirstThingDone)
-                                                    }
-                                                }
-                                            },
-                                            onEditFirstThingTodo = { todo ->
-                                                todoEditorRequest = todo to today
-                                            },
-                                            onOpenDailyReview = {
-                                                dailyReviewTargetDate = today
-                                            },
-                                            onToggleTodo = { todo ->
-                                                scope.launch { repository.toggleTodoDone(todo) }
-                                            },
-                                            onOpenTodoDetail = { todo ->
-                                                todoEditorRequest = todo to LocalDate.ofEpochDay(todo.dateEpochDay)
-                                            },
-                                            onOpenAddTodo = {
-                                                todoEditorRequest = null to today
-                                            },
-                                            onOpenAllTodos = {
-                                                overlayScreen = OverlayScreen.ALL_TODOS
-                                            },
-                                            onSubjectsClick = {
-                                                overlayScreen = OverlayScreen.SUBJECTS
-                                            },
-                                            onGoalClick = {
-                                                goalReturnOverlay = OverlayScreen.NONE
-                                                overlayScreen = OverlayScreen.GOAL
-                                            },
-                                            onSettingsClick = {
-                                                overlayScreen = OverlayScreen.SETTINGS
-                                            },
-                                        )
+                        calendarContent = {
+                            CalendarHubScreen(
+                                activeSubjects = activeSubjects,
+                                allSubjectsMap = allSubjectsMap,
+                                allSessions = allSessions,
+                                allTodos = allTodos,
+                                allPhotos = allPhotos,
+                                allDailyReviews = allDailyReviews,
+                                allNotes = allNotes,
+                                allStuckPoints = allStuckPoints,
+                                allWeeklyReviews = allWeeklyReviews,
+                                hapticsEnabled = prefs.hapticsEnabled,
+                                onOpenAllTodos = {
+                                    overlayScreen = OverlayScreen.ALL_TODOS
+                                },
+                                onOpenTodoEditor = { todo, date ->
+                                    todoEditorRequest = todo to date
+                                },
+                                onToggleTodoDone = { todo ->
+                                    scope.launch { repository.toggleTodoDone(todo) }
+                                },
+                                onDeferTodo = { todo, target ->
+                                    scope.launch { repository.deferTodoToDate(todo, target) }
+                                },
+                                onDeleteTodoWithSnapshot = { id ->
+                                    repository.deleteTodoWithSnapshot(id)
+                                },
+                                onRestoreDeletedTodo = { snap ->
+                                    repository.restoreDeletedTodo(snap)
+                                },
+                                onFinalizeDeletedPhotoFiles = { paths ->
+                                    repository.finalizeDeletedPhotoFiles(paths)
+                                },
+                                onOpenPhotoViewer = openPhotoViewer,
+                                onOpenDailyReview = { date ->
+                                    dailyReviewTargetDate = date
+                                },
+                                onStartFocusForDate = { _ ->
+                                    if (activeSubjects.isNotEmpty()) {
+                                        val target = activeSubjects.firstOrNull { it.id == prefs.selectedSubjectId }
+                                            ?: activeSubjects.first()
+                                        timerController.selectSubjectIfIdle(target.id, target.name)
+                                        overlayScreen = OverlayScreen.FOCUS_TIMER
+                                    } else {
+                                        overlayScreen = OverlayScreen.SUBJECTS
                                     }
-
-                                    LuoBiDestination.CALENDAR -> CalendarHubScreen(
-                                        activeSubjects = activeSubjects,
-                                        allSubjectsMap = allSubjectsMap,
-                                        allSessions = allSessions,
-                                        allTodos = allTodos,
-                                        allPhotos = allPhotos,
-                                        allDailyReviews = allDailyReviews,
-                                        allNotes = allNotes,
-                                        allStuckPoints = allStuckPoints,
-                                        allWeeklyReviews = allWeeklyReviews,
-                                        hapticsEnabled = prefs.hapticsEnabled,
-                                        onOpenAllTodos = {
-                                            overlayScreen = OverlayScreen.ALL_TODOS
-                                        },
-                                        onOpenTodoEditor = { todo, date ->
-                                            todoEditorRequest = todo to date
-                                        },
-                                        onToggleTodoDone = { todo ->
-                                            scope.launch { repository.toggleTodoDone(todo) }
-                                        },
-                                        onDeferTodo = { todo, target ->
-                                            scope.launch { repository.deferTodoToDate(todo, target) }
-                                        },
-                                        onDeleteTodoWithSnapshot = { id ->
-                                            repository.deleteTodoWithSnapshot(id)
-                                        },
-                                        onRestoreDeletedTodo = { snap ->
-                                            repository.restoreDeletedTodo(snap)
-                                        },
-                                        onFinalizeDeletedPhotoFiles = { paths ->
-                                            repository.finalizeDeletedPhotoFiles(paths)
-                                        },
-                                        onOpenPhotoViewer = openPhotoViewer,
-                                        onOpenDailyReview = { date ->
-                                            dailyReviewTargetDate = date
-                                        },
-                                        onStartFocusForDate = { _ ->
-                                            if (activeSubjects.isNotEmpty()) {
-                                                val target = activeSubjects.firstOrNull { it.id == prefs.selectedSubjectId }
-                                                    ?: activeSubjects.first()
-                                                timerController.selectSubjectIfIdle(target.id, target.name)
-                                                overlayScreen = OverlayScreen.FOCUS_TIMER
-                                            } else {
-                                                overlayScreen = OverlayScreen.SUBJECTS
-                                            }
-                                        },
-                                        onAddSparkNote = { content, date ->
-                                            scope.launch { repository.addSparkNote(content, date) }
-                                        },
-                                        onConvertNoteToTodo = { note ->
-                                            repository.convertSparkNoteToTodo(note)
-                                        },
-                                        onConvertNoteToStuckPoint = { note ->
-                                            repository.convertSparkNoteToStuckPoint(note)
-                                        },
-                                        onDeleteSparkNote = { note ->
-                                            repository.deleteSparkNote(note.id)
-                                        },
-                                        onRestoreSparkNote = { note ->
-                                            repository.restoreSparkNote(note)
-                                        },
-                                        onSaveStuckPoint = { existing, content, subjectId, note, solution, resolved, kept, removed ->
-                                            repository.saveStuckPointDetail(
-                                                existing = existing,
-                                                content = content,
-                                                subjectId = subjectId,
-                                                detailNote = note,
-                                                causeAndSolution = solution,
-                                                isResolved = resolved,
-                                                keptPhotoPaths = kept,
-                                                removedPhotoPaths = removed,
-                                            )
-                                        },
-                                        onImportPhotos = { uris ->
-                                            repository.importLocalPhotos(uris)
-                                        },
-                                        onToggleStuckPointResolved = { item, resolved ->
-                                            repository.setStuckPointResolved(item.id, resolved)
-                                        },
-                                        onDeleteStuckPointWithSnapshot = { id ->
-                                            repository.deleteStuckPointWithSnapshot(id)
-                                        },
-                                        onRestoreDeletedStuckPoint = { snap ->
-                                            repository.restoreDeletedStuckPoint(snap)
-                                        },
-                                        onSaveWeeklyReview = { weekStart, highlights, blockers, nextPlan ->
-                                            repository.saveWeeklyReview(weekStart, highlights, blockers, nextPlan)
-                                        },
+                                },
+                                onAddSparkNote = { content, date ->
+                                    scope.launch { repository.addSparkNote(content, date) }
+                                },
+                                onConvertNoteToTodo = { note ->
+                                    repository.convertSparkNoteToTodo(note)
+                                },
+                                onConvertNoteToStuckPoint = { note ->
+                                    repository.convertSparkNoteToStuckPoint(note)
+                                },
+                                onDeleteSparkNote = { note ->
+                                    repository.deleteSparkNote(note.id)
+                                },
+                                onRestoreSparkNote = { note ->
+                                    repository.restoreSparkNote(note)
+                                },
+                                onSaveStuckPoint = { existing, content, subjectId, note, solution, resolved, kept, removed ->
+                                    repository.saveStuckPointDetail(
+                                        existing = existing,
+                                        content = content,
+                                        subjectId = subjectId,
+                                        detailNote = note,
+                                        causeAndSolution = solution,
+                                        isResolved = resolved,
+                                        keptPhotoPaths = kept,
+                                        removedPhotoPaths = removed,
                                     )
-
-                                    LuoBiDestination.ANALYTICS -> AnalyticsScreen(
-                                        groups = allGroups,
-                                        allSubjects = allSubjects,
-                                        allSessions = allSessions,
-                                        hapticsEnabled = prefs.hapticsEnabled,
-                                        onStartFocusClick = {
-                                            if (activeSubjects.isNotEmpty()) {
-                                                val target = activeSubjects.firstOrNull { it.id == prefs.selectedSubjectId }
-                                                    ?: activeSubjects.first()
-                                                timerController.selectSubjectIfIdle(target.id, target.name)
-                                                overlayScreen = OverlayScreen.FOCUS_TIMER
-                                            } else {
-                                                overlayScreen = OverlayScreen.SUBJECTS
-                                            }
-                                        },
+                                },
+                                onImportPhotos = { uris ->
+                                    repository.importLocalPhotos(uris)
+                                },
+                                onToggleStuckPointResolved = { item, resolved ->
+                                    repository.setStuckPointResolved(item.id, resolved)
+                                },
+                                onDeleteStuckPointWithSnapshot = { id ->
+                                    repository.deleteStuckPointWithSnapshot(id)
+                                },
+                                onRestoreDeletedStuckPoint = { snap ->
+                                    repository.restoreDeletedStuckPoint(snap)
+                                },
+                                onSaveWeeklyReview = { weekStart, highlights, blockers, nextPlan ->
+                                    repository.saveWeeklyReview(weekStart, highlights, blockers, nextPlan)
+                                },
+                            )
+                        },
+                        analyticsContent = {
+                            AnalyticsScreen(
+                                groups = allGroups,
+                                allSubjects = allSubjects,
+                                allSessions = allSessions,
+                                hapticsEnabled = prefs.hapticsEnabled,
+                                onStartFocusClick = {
+                                    if (activeSubjects.isNotEmpty()) {
+                                        val target = activeSubjects.firstOrNull { it.id == prefs.selectedSubjectId }
+                                            ?: activeSubjects.first()
+                                        timerController.selectSubjectIfIdle(target.id, target.name)
+                                        overlayScreen = OverlayScreen.FOCUS_TIMER
+                                    } else {
+                                        overlayScreen = OverlayScreen.SUBJECTS
+                                    }
+                                },
+                            )
+                        },
+                        resourcesContent = {
+                            ResourcesScreen(
+                                folders = allResourceFolders,
+                                items = allResourceItems,
+                                activeSubjects = activeSubjects,
+                                allSubjectsMap = allSubjectsMap,
+                                hasVaultPassphrase = prefs.hasVaultPassphrase,
+                                isVaultUnlocked = isVaultUnlocked,
+                                isTabActiveProvider = {
+                                    currentDestinationState.value == LuoBiDestination.RESOURCES &&
+                                        overlayScreen == OverlayScreen.NONE &&
+                                        noteViewerRequest == null &&
+                                        pdfViewerItem == null &&
+                                        wordViewerItem == null
+                                },
+                                hapticsEnabled = prefs.hapticsEnabled,
+                                externalToastMessage = resourcesToast,
+                                onConsumeExternalToast = { resourcesToast = null },
+                                onLockVaultNow = { vaultManager.lock() },
+                                onRequestVaultSetupOrUnlock = requestVaultSetupOrUnlock,
+                                onCreateFolder = { parentId, name ->
+                                    scope.launch { repository.createResourceFolder(parentId, name) }
+                                },
+                                onRenameFolder = { folder, newName ->
+                                    scope.launch { repository.renameResourceFolder(folder, newName) }
+                                },
+                                onDeleteFolder = { folder ->
+                                    scope.launch { repository.deleteResourceFolder(folder) }
+                                },
+                                onOpenNote = { item, folderId, subjId ->
+                                    if (item == null) {
+                                        noteViewerRequest = NoteViewerRequest(null, "", folderId, subjId)
+                                    } else {
+                                        openAnyResource(item)
+                                    }
+                                },
+                                onCreateOrEditLink = { item, folderId, subjId ->
+                                    linkEditorRequest = LinkEditorRequest(item, folderId, subjId)
+                                },
+                                onOpenSecretAccount = { item, folderId, subjId ->
+                                    if (item == null) {
+                                        secretAccountRequest = SecretAccountRequest(
+                                            item = null,
+                                            initialPayload = SecretAccountPayload(),
+                                            initialFolderId = folderId,
+                                            initialSubjectId = subjId,
+                                        )
+                                    } else {
+                                        openAnyResource(item)
+                                    }
+                                },
+                                onImportPdf = { folderId, subjId ->
+                                    pendingDocImportCtx = PendingDocImportContext(ResourceTypes.PDF, folderId, subjId)
+                                    importDocumentLauncher.launch(arrayOf("application/pdf"))
+                                },
+                                onImportWord = { folderId, subjId ->
+                                    pendingDocImportCtx = PendingDocImportContext(ResourceTypes.WORD, folderId, subjId)
+                                    importDocumentLauncher.launch(
+                                        arrayOf(
+                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                            "application/msword",
+                                        ),
                                     )
-
-                                    LuoBiDestination.RESOURCES -> ResourcesScreen(
-                                        folders = allResourceFolders,
-                                        items = allResourceItems,
-                                        activeSubjects = activeSubjects,
-                                        allSubjectsMap = allSubjectsMap,
-                                        hasVaultPassphrase = prefs.hasVaultPassphrase,
-                                        isVaultUnlocked = isVaultUnlocked,
-                                        isTabActive = currentDestination == LuoBiDestination.RESOURCES &&
-                                            overlayScreen == OverlayScreen.NONE &&
-                                            noteViewerRequest == null &&
-                                            pdfViewerItem == null &&
-                                            wordViewerItem == null,
-                                        hapticsEnabled = prefs.hapticsEnabled,
-                                        externalToastMessage = resourcesToast,
-                                        onConsumeExternalToast = { resourcesToast = null },
-                                        onLockVaultNow = { vaultManager.lock() },
-                                        onRequestVaultSetupOrUnlock = requestVaultSetupOrUnlock,
-                                        onCreateFolder = { parentId, name ->
-                                            scope.launch { repository.createResourceFolder(parentId, name) }
-                                        },
-                                        onRenameFolder = { folder, newName ->
-                                            scope.launch { repository.renameResourceFolder(folder, newName) }
-                                        },
-                                        onDeleteFolder = { folder ->
-                                            scope.launch { repository.deleteResourceFolder(folder) }
-                                        },
-                                        onOpenNote = { item, folderId, subjId ->
-                                            if (item == null) {
-                                                noteViewerRequest = NoteViewerRequest(null, "", folderId, subjId)
-                                            } else {
-                                                openAnyResource(item)
-                                            }
-                                        },
-                                        onCreateOrEditLink = { item, folderId, subjId ->
-                                            linkEditorRequest = LinkEditorRequest(item, folderId, subjId)
-                                        },
-                                        onOpenSecretAccount = { item, folderId, subjId ->
-                                            if (item == null) {
-                                                secretAccountRequest = SecretAccountRequest(
-                                                    item = null,
-                                                    initialPayload = SecretAccountPayload(),
-                                                    initialFolderId = folderId,
-                                                    initialSubjectId = subjId,
-                                                )
-                                            } else {
-                                                openAnyResource(item)
-                                            }
-                                        },
-                                        onImportPdf = { folderId, subjId ->
-                                            pendingDocImportCtx = PendingDocImportContext(ResourceTypes.PDF, folderId, subjId)
-                                            importDocumentLauncher.launch(arrayOf("application/pdf"))
-                                        },
-                                        onImportWord = { folderId, subjId ->
-                                            pendingDocImportCtx = PendingDocImportContext(ResourceTypes.WORD, folderId, subjId)
-                                            importDocumentLauncher.launch(
-                                                arrayOf(
-                                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                                    "application/msword",
-                                                ),
-                                            )
-                                        },
-                                        onOpenPdf = { item -> openAnyResource(item) },
-                                        onOpenWord = { item -> openAnyResource(item) },
-                                        onTogglePin = { item ->
-                                            scope.launch { repository.toggleResourcePinned(item) }
-                                        },
-                                        onDeleteItem = { item ->
-                                            scope.launch { repository.deleteResourceItem(item) }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                                },
+                                onOpenPdf = { item -> openAnyResource(item) },
+                                onOpenWord = { item -> openAnyResource(item) },
+                                onTogglePin = { item ->
+                                    scope.launch { repository.toggleResourcePinned(item) }
+                                },
+                                onDeleteItem = { item ->
+                                    scope.launch { repository.deleteResourceItem(item) }
+                                },
+                            )
+                        },
+                    )
                 }
             }
         }
@@ -1350,17 +1306,63 @@ fun LuoBiAppRoot(
 }
 
 @Composable
+private fun LuoBiMainTabsScaffold(
+    currentDestinationState: androidx.compose.runtime.MutableState<LuoBiDestination>,
+    todayContent: @Composable () -> Unit,
+    calendarContent: @Composable () -> Unit,
+    analyticsContent: @Composable () -> Unit,
+    resourcesContent: @Composable () -> Unit,
+) {
+    // 关键：不在 LuoBiMainTabsScaffold 顶层读取 currentDestinationState.value，
+    // 仅在 LuoBiBottomBar 与 LuoBiKeepAliveTabHost 的图层阶段读取，切页时 Scaffold 与 4 个内容页 0 重组！
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LuoBiColors.PaperBackground)
+            .statusBarsPadding(),
+        containerColor = LuoBiColors.PaperBackground,
+        bottomBar = {
+            LuoBiBottomBar(
+                currentState = currentDestinationState,
+                onSelect = { dest ->
+                    currentDestinationState.value = dest
+                },
+            )
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            LuoBiKeepAliveTabHost(
+                currentState = currentDestinationState,
+                modifier = Modifier.fillMaxSize(),
+            ) { destination ->
+                when (destination) {
+                    LuoBiDestination.TODAY -> todayContent()
+                    LuoBiDestination.CALENDAR -> calendarContent()
+                    LuoBiDestination.ANALYTICS -> analyticsContent()
+                    LuoBiDestination.RESOURCES -> resourcesContent()
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LuoBiBottomBar(
-    current: LuoBiDestination,
+    currentState: androidx.compose.runtime.State<LuoBiDestination>,
     onSelect: (LuoBiDestination) -> Unit,
 ) {
+    val current = currentState.value
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(LuoBiColors.CardIvory)
-            .navigationBarsPadding()
-            // 额外留出 4dp 呼吸边距，避免紧贴 Android 15 全面屏底部手势横条引发系统手势判定延迟
-            .padding(bottom = 4.dp),
+            // vivo OriginOS 等机型全面屏手势模式报 navigationBars=0dp 却在最底 54px(19.2dp) 盖有手势拦截窗，
+            // 保底留出 22dp 安全净空，彻底让 4 个底栏标签与文字完全高于系统手势拦截区，点击零拦截延迟
+            .luobiSafeNavBarPadding(minBottom = 22.dp),
     ) {
         HorizontalDivider(color = LuoBiColors.DividerStroke)
         Row(

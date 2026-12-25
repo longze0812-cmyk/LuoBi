@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.Check
@@ -46,7 +47,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,11 +60,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.luobi.app.data.local.SubjectEntity
 import com.luobi.app.data.local.SubjectGroupEntity
 import com.luobi.app.ui.components.EmptyIllustrationKind
@@ -74,6 +76,7 @@ import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.theme.LuoBiColors
 import com.luobi.app.ui.theme.LuoBiSubjectPalette
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import kotlinx.coroutines.launch
 
 @Composable
@@ -123,7 +126,7 @@ fun SubjectManagementScreen(
             .fillMaxSize()
             .background(LuoBiColors.PaperBackground)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .luobiSafeNavBarPadding(),
     ) {
         // 顶部栏
         Row(
@@ -426,6 +429,7 @@ fun SubjectManagementScreen(
     subjectEditorTarget?.let { (editingSubject, defaultGroupId) ->
         SubjectEditorBottomSheet(
             editingSubject = editingSubject,
+            allSubjects = subjects,
             activeGroups = activeGroups,
             defaultGroupId = defaultGroupId,
             onDismiss = { subjectEditorTarget = null },
@@ -783,6 +787,7 @@ private fun ArchivedStageCard(
 @Composable
 private fun SubjectEditorBottomSheet(
     editingSubject: SubjectEntity?,
+    allSubjects: List<SubjectEntity>,
     activeGroups: List<SubjectGroupEntity>,
     defaultGroupId: Long?,
     onDismiss: () -> Unit,
@@ -795,10 +800,44 @@ private fun SubjectEditorBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
 
-    var name by remember { mutableStateOf(editingSubject?.name ?: "") }
-    var selectedColorId by remember {
-        mutableStateOf(editingSubject?.colorId ?: LuoBiSubjectPalette.first().id)
+    // 计算其他科目已占用的颜色，禁止重复选择导致分析图表混淆；若全部色板均被占用则按「归档科目优先释放 → 全部放开」优雅兜底
+    val otherSubjects = remember(allSubjects, editingSubject?.id) {
+        allSubjects.filter { it.id != editingSubject?.id }
     }
+    val allUsedColorOwners = remember(otherSubjects) {
+        otherSubjects
+            .sortedBy { it.isArchived } // 优先展示活跃科目名称
+            .groupBy { it.colorId }
+            .mapValues { (_, list) -> list.first() }
+    }
+    val activeUsedColorOwners = remember(otherSubjects) {
+        otherSubjects
+            .filter { !it.isArchived }
+            .groupBy { it.colorId }
+            .mapValues { (_, list) -> list.first() }
+    }
+    val hasUnusedAcrossAll = remember(allUsedColorOwners) {
+        LuoBiSubjectPalette.any { it.id !in allUsedColorOwners }
+    }
+    val hasUnusedAcrossActive = remember(activeUsedColorOwners) {
+        LuoBiSubjectPalette.any { it.id !in activeUsedColorOwners }
+    }
+    val lockedColorOwners = remember(allUsedColorOwners, activeUsedColorOwners, hasUnusedAcrossAll, hasUnusedAcrossActive) {
+        when {
+            hasUnusedAcrossAll -> allUsedColorOwners
+            hasUnusedAcrossActive -> activeUsedColorOwners
+            else -> emptyMap()
+        }
+    }
+    val firstAvailableColorId = remember(lockedColorOwners) {
+        LuoBiSubjectPalette.firstOrNull { it.id !in lockedColorOwners }?.id ?: LuoBiSubjectPalette.first().id
+    }
+
+    var name by remember { mutableStateOf(editingSubject?.name ?: "") }
+    var selectedColorId by remember(editingSubject?.id, firstAvailableColorId) {
+        mutableStateOf(editingSubject?.colorId ?: firstAvailableColorId)
+    }
+    var colorBlockedHint by remember { mutableStateOf<String?>(null) }
     var selectedGroupId by remember {
         mutableStateOf(editingSubject?.groupId ?: defaultGroupId ?: activeGroups.firstOrNull()?.id)
     }
@@ -829,7 +868,7 @@ private fun SubjectEditorBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -849,12 +888,7 @@ private fun SubjectEditorBottomSheet(
                 label = { Text("科目名称") },
                 placeholder = { Text("例如：高等数学、英语阅读、数据结构") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             if (activeGroups.size > 1) {
@@ -895,32 +929,69 @@ private fun SubjectEditorBottomSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 10 个低饱和手账专属色选择（2 行 × 5 列）
-            Text(
-                text = "手账专属色（10 色）",
-                style = MaterialTheme.typography.labelLarge,
-                color = LuoBiColors.InkSecondary,
-            )
+            // 20 个高区分度手账专属色选择（4 行 × 5 列），已占用颜色不可重选
+            val availableCount = LuoBiSubjectPalette.count { it.id !in lockedColorOwners || it.id == selectedColorId }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "手账专属色（${LuoBiSubjectPalette.size} 色）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = LuoBiColors.InkSecondary,
+                )
+                Text(
+                    text = if (lockedColorOwners.isEmpty()) {
+                        "全部已分配 · 可复用"
+                    } else {
+                        "不与已有科目重色 · 可选 $availableCount 色"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LuoBiColors.InkMuted,
+                )
+            }
             Spacer(modifier = Modifier.height(10.dp))
 
-            LuoBiSubjectPalette.chunked(5).forEachIndexed { rowIdx, rowColors ->
+            val colorRows = remember { LuoBiSubjectPalette.chunked(5) }
+            colorRows.forEachIndexed { rowIdx, rowColors ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     rowColors.forEach { option ->
                         val isSelected = selectedColorId == option.id
+                        val occupiedBy = lockedColorOwners[option.id]
+                        val isLocked = occupiedBy != null && !isSelected
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSelected) option.softBackground else LuoBiColors.CardIvory)
+                                .background(
+                                    when {
+                                        isSelected -> option.softBackground
+                                        isLocked -> LuoBiColors.SecondaryFill.copy(alpha = 0.55f)
+                                        else -> LuoBiColors.CardIvory
+                                    },
+                                )
                                 .border(
                                     width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) option.color else LuoBiColors.DividerStroke,
+                                    color = when {
+                                        isSelected -> option.color
+                                        isLocked -> LuoBiColors.DividerStroke.copy(alpha = 0.65f)
+                                        else -> LuoBiColors.DividerStroke
+                                    },
                                     shape = RoundedCornerShape(12.dp),
                                 )
-                                .luobiPressFeedback { selectedColorId = option.id }
+                                .luobiPressFeedback {
+                                    if (occupiedBy != null && !isSelected) {
+                                        val archivePrefix = if (occupiedBy.isArchived) "已归档科目" else "科目"
+                                        colorBlockedHint = "「${option.name}」已被$archivePrefix「${occupiedBy.name}」使用，请选择其他颜色以便分析区分"
+                                    } else {
+                                        selectedColorId = option.id
+                                        colorBlockedHint = null
+                                    }
+                                }
                                 .padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -928,7 +999,7 @@ private fun SubjectEditorBottomSheet(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(option.color),
+                                    .background(if (isLocked) option.color.copy(alpha = 0.34f) else option.color),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (isSelected) {
@@ -938,19 +1009,55 @@ private fun SubjectEditorBottomSheet(
                                         tint = LuoBiColors.CardIvory,
                                         modifier = Modifier.size(14.dp),
                                     )
+                                } else if (isLocked) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Lock,
+                                        contentDescription = "已占用",
+                                        tint = LuoBiColors.CardIvory.copy(alpha = 0.92f),
+                                        modifier = Modifier.size(12.dp),
+                                    )
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = option.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) option.color else LuoBiColors.InkSecondary,
+                                text = if (isLocked) "已用" else option.name,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = if (isLocked) 10.sp else MaterialTheme.typography.labelSmall.fontSize,
+                                ),
+                                color = when {
+                                    isSelected -> option.color
+                                    isLocked -> LuoBiColors.InkMuted.copy(alpha = 0.72f)
+                                    else -> LuoBiColors.InkSecondary
+                                },
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                modifier = Modifier.alpha(if (isLocked) 0.8f else 1f),
                             )
                         }
                     }
+                    repeat(5 - rowColors.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
-                if (rowIdx == 0) Spacer(modifier = Modifier.height(8.dp))
+                if (rowIdx < colorRows.lastIndex) Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            // 若当前编辑的历史科目与另一科目重色，或用户点击了已占用颜色，展示温和清晰的提示
+            val legacyDuplicateOwner = lockedColorOwners[selectedColorId]
+            val paletteNotice = colorBlockedHint ?: when {
+                legacyDuplicateOwner != null ->
+                    "当前颜色与「${legacyDuplicateOwner.name}」重复，建议切换为未占用颜色以便分析区分"
+                !hasUnusedAcrossAll && hasUnusedAcrossActive ->
+                    "20 色均已分配，当前已开放已归档科目的颜色供复用"
+                else -> null
+            }
+            if (paletteNotice != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = paletteNotice,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LuoBiColors.StampVermilion,
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -973,12 +1080,7 @@ private fun SubjectEditorBottomSheet(
                     label = { Text("每日目标（分）") },
                     placeholder = { Text("如 60") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
                 OutlinedTextField(
                     value = weeklyGoalHoursText,
@@ -987,22 +1089,18 @@ private fun SubjectEditorBottomSheet(
                     label = { Text("每周目标（小时）") },
                     placeholder = { Text("如 8") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
             }
 
             Spacer(modifier = Modifier.height(18.dp))
 
+            val canSave = name.isNotBlank() && (editingSubject != null || selectedColorId !in lockedColorOwners)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .luobiPressFeedback(enabled = name.isNotBlank()) {
+                    .luobiPressFeedback(enabled = canSave) {
                         val dailyMin = dailyGoalText.toIntOrNull() ?: 0
                         val weeklyMin = (weeklyGoalHoursText.toIntOrNull() ?: 0) * 60
                         if (editingSubject == null) {
@@ -1020,7 +1118,7 @@ private fun SubjectEditorBottomSheet(
                         }
                     },
                 shape = RoundedCornerShape(14.dp),
-                color = if (name.isNotBlank()) LuoBiColors.AccentPine else LuoBiColors.DividerStroke,
+                color = if (canSave) LuoBiColors.AccentPine else LuoBiColors.DividerStroke,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
@@ -1112,10 +1210,7 @@ private fun StageGroupNameDialog(
                 label = { Text("阶段名称") },
                 placeholder = { Text("如：暑期强化阶段、大三下期末") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                ),
+                colors = luobiOutlinedTextFieldColors(),
             )
         },
         confirmButton = {

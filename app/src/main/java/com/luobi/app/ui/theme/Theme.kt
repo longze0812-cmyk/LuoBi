@@ -2,15 +2,37 @@ package com.luobi.app.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.luobi.app.ui.motion.LocalReduceMotion
 import com.luobi.app.ui.motion.readSystemReduceMotion
+
+/**
+ * 全应用统一的 OutlinedTextField 配色：
+ * 将占位提示（placeholder）统一调为半透明弱化色，避免用户误以为输入框已有填写内容。
+ */
+@Composable
+fun luobiOutlinedTextFieldColors(
+    containerColor: Color = Color.Transparent,
+): TextFieldColors = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = LuoBiColors.AccentPine,
+    unfocusedBorderColor = LuoBiColors.DividerStroke,
+    focusedContainerColor = containerColor,
+    unfocusedContainerColor = containerColor,
+    focusedPlaceholderColor = LuoBiColors.InputPlaceholder,
+    unfocusedPlaceholderColor = LuoBiColors.InputPlaceholder,
+    focusedLabelColor = LuoBiColors.AccentPine,
+    unfocusedLabelColor = LuoBiColors.InkSecondary.copy(alpha = 0.72f),
+    cursorColor = LuoBiColors.AccentPine,
+)
 
 private val LuoBiLightColorScheme = lightColorScheme(
     primary = LuoBiColors.AccentPine,

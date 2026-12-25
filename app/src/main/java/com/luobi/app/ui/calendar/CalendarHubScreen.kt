@@ -108,7 +108,7 @@ fun CalendarHubScreen(
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var activeSubTab by remember { mutableStateOf(CalendarSubTab.SCHEDULE) }
+    val activeSubTabState = remember { mutableStateOf(CalendarSubTab.SCHEDULE) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     val unresolvedCount = remember(allStuckPoints) { allStuckPoints.count { !it.isResolved } }
 
@@ -181,50 +181,20 @@ fun CalendarHubScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 顶部分段胶囊切换：日程 | 复盘 | 卡点（沿用分析/计时页暖纸胶囊风格）
-            Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = LuoBiColors.SecondaryFill,
-                    border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
-                ) {
-                    Row(modifier = Modifier.padding(3.dp)) {
-                        CalendarSubTab.entries.forEach { tab ->
-                            val selected = activeSubTab == tab
-                            val label = if (tab == CalendarSubTab.STUCK_POINTS && unresolvedCount > 0) {
-                                "${tab.label} $unresolvedCount"
-                            } else {
-                                tab.label
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(if (selected) LuoBiColors.CardIvory else Color.Transparent)
-                                    .luobiPressFeedback {
-                                        haptic.confirm()
-                                        activeSubTab = tab
-                                    }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            // 顶部分段胶囊切换：日程 | 复盘 | 卡点（隔离读取 activeSubTabState，切子标签 0 整页重组）
+            CalendarSubTabBar(
+                activeSubTabState = activeSubTabState,
+                unresolvedCount = unresolvedCount,
+                onSelect = { tab ->
+                    haptic.confirm()
+                    activeSubTabState.value = tab
+                },
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
             LuoBiKeepAliveTabHost(
-                current = activeSubTab,
+                currentState = activeSubTabState,
                 modifier = Modifier.weight(1f),
             ) { subTab ->
                 when (subTab) {
@@ -346,7 +316,7 @@ fun CalendarHubScreen(
                         },
                         onJumpToSourceDate = { date ->
                             selectedDate = date
-                            activeSubTab = CalendarSubTab.SCHEDULE
+                            activeSubTabState.value = CalendarSubTab.SCHEDULE
                         },
                         onDeleteStuckPoint = { item ->
                             scope.launch {
@@ -398,6 +368,50 @@ fun CalendarHubScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = LuoBiColors.CardIvory,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarSubTabBar(
+    activeSubTabState: androidx.compose.runtime.State<CalendarSubTab>,
+    unresolvedCount: Int,
+    onSelect: (CalendarSubTab) -> Unit,
+) {
+    val activeSubTab = activeSubTabState.value
+    Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = LuoBiColors.SecondaryFill,
+            border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
+        ) {
+            Row(modifier = Modifier.padding(3.dp)) {
+                CalendarSubTab.entries.forEach { tab ->
+                    val selected = activeSubTab == tab
+                    val label = if (tab == CalendarSubTab.STUCK_POINTS && unresolvedCount > 0) {
+                        "${tab.label} $unresolvedCount"
+                    } else {
+                        tab.label
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (selected) LuoBiColors.CardIvory else Color.Transparent)
+                            .luobiPressFeedback { onSelect(tab) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) LuoBiColors.AccentPine else LuoBiColors.InkSecondary,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
             }
         }
     }

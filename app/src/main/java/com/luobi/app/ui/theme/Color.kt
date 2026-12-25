@@ -11,7 +11,8 @@ object LuoBiColors {
 
     val InkPrimary = Color(0xFF28231D)      // 主文字（松烟墨）
     val InkSecondary = Color(0xFF786D61)    // 次级文字（暖褐灰）
-    val InkMuted = Color(0xFFA09588)        // 弱化文字/占位符
+    val InkMuted = Color(0xFFA09588)        // 弱化文字/辅助说明
+    val InputPlaceholder = Color(0xFF786D61).copy(alpha = 0.40f) // 输入框占位提示（半透明，区分已填写内容）
 
     val AccentPine = Color(0xFF2F5243)      // 主强调色（黛青/深墨绿）
     val AccentPineSoft = Color(0xFFE4ECE8)  // 黛青极浅底
@@ -21,7 +22,7 @@ object LuoBiColors {
     val StampVermilionSoft = Color(0xFFF6E7E2) // 朱砂极浅底
 }
 
-// 10 个低饱和度、协调温润的手账科目专属色
+// 20 个协调温润且区分度清晰的手账科目专属色（保留既有 10 色 ID 兼容历史数据）
 data class SubjectColorOption(
     val id: String,
     val name: String,
@@ -40,4 +41,15 @@ val LuoBiSubjectPalette = listOf(
     SubjectColorOption("ink", "黛黑", Color(0xFF3E3B37), Color(0xFFE8E6E3)),
     SubjectColorOption("slate", "青灰", Color(0xFF547075), Color(0xFFE7EEF0)),
     SubjectColorOption("lotus", "藕荷", Color(0xFF9E7583), Color(0xFFF3EBEE)),
+    // 新增 10 色：覆盖全色相高区分度，确保分析图表一目了然
+    SubjectColorOption("vermilion", "朱砂", Color(0xFFC0483B), Color(0xFFF9E6E3)),
+    SubjectColorOption("persimmon", "柿红", Color(0xFFD06A36), Color(0xFFFAECE3)),
+    SubjectColorOption("citron", "秋香", Color(0xFF8C9434), Color(0xFFF1F3E0)),
+    SubjectColorOption("jade", "翡翠", Color(0xFF2B8A6E), Color(0xFFE1F2EC)),
+    SubjectColorOption("cerulean", "天青", Color(0xFF2E7D9B), Color(0xFFE1EFF5)),
+    SubjectColorOption("cobalt", "群青", Color(0xFF4259A8), Color(0xFFE6EAF7)),
+    SubjectColorOption("wisteria", "紫藤", Color(0xFF7B57A6), Color(0xFFEEE8F6)),
+    SubjectColorOption("plum", "梅紫", Color(0xFF9B4B74), Color(0xFFF5E6EE)),
+    SubjectColorOption("coral", "珊瑚", Color(0xFFCC6B6D), Color(0xFFF9E9E9)),
+    SubjectColorOption("bronze", "古铜", Color(0xFF6B6554), Color(0xFFECEAE4)),
 )

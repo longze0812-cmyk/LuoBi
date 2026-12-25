@@ -37,7 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +79,7 @@ import com.luobi.app.ui.components.subjectColorOptionOf
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -799,12 +799,7 @@ fun WeeklyReviewTab(
                     placeholder = { Text("本周推进最扎实的模块或状态亮点…") },
                     minLines = 2,
                     maxLines = 5,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f),
-                        unfocusedContainerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f),
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f)),
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -820,12 +815,7 @@ fun WeeklyReviewTab(
                     placeholder = { Text("反复卡壳的知识点，或打断专注的诱因…") },
                     minLines = 2,
                     maxLines = 5,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f),
-                        unfocusedContainerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f),
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f)),
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -841,12 +831,7 @@ fun WeeklyReviewTab(
                     placeholder = { Text("对照上周执行情况，记下下周 1–3 项具体调整…") },
                     minLines = 2,
                     maxLines = 5,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f),
-                        unfocusedContainerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f),
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.PaperBackground.copy(alpha = 0.55f)),
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))

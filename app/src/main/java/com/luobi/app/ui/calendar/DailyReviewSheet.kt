@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,7 +31,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,9 +56,11 @@ import com.luobi.app.ui.components.formatDurationCompact
 import com.luobi.app.ui.components.formatShortChineseDate
 import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.luobiPressFeedback
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -162,10 +162,14 @@ fun DailyReviewBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .imePadding()
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .luobiSafeNavBarPadding(),
             ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
+                ) {
                 // 标题栏
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -301,12 +305,7 @@ fun DailyReviewBottomSheet(
                     placeholder = { Text("今天推进最稳的一件事或攻克的一个点？") },
                     minLines = 2,
                     maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -320,12 +319,7 @@ fun DailyReviewBottomSheet(
                     placeholder = { Text("哪里走神了，或下次做题要避开什么坑？") },
                     minLines = 2,
                     maxLines = 3,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -339,12 +333,7 @@ fun DailyReviewBottomSheet(
                     placeholder = { Text("写清具体到页码或题号的起手动作") },
                     minLines = 2,
                     maxLines = 3,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
 
                 if (nextFirstThing.isNotBlank()) {
@@ -386,42 +375,45 @@ fun DailyReviewBottomSheet(
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // 保存并落印按钮
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .luobiPressFeedback(enabled = !isStamping) {
-                            val cleanFirst = nextFirstThing.trim()
-                            if (syncToNextDay && cleanFirst.isNotBlank()) {
-                                scope.launch {
-                                    val existingNext = onCheckNextDayFirstThing(date.plusDays(1))
-                                    if (existingNext != null && existingNext.title.trim() != cleanFirst) {
-                                        conflictNextFirstTodo = existingNext
-                                    } else {
-                                        executeSaveWithSealAnimation(syncFlag = true)
-                                    }
-                                }
-                            } else {
-                                executeSaveWithSealAnimation(syncFlag = false)
-                            }
-                        },
-                    shape = RoundedCornerShape(14.dp),
-                    color = LuoBiColors.StampVermilion,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (isStamping) "落印中…" else "落印保存",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = LuoBiColors.CardIvory,
-                        )
-                    }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                // 保存并落印按钮固定在滚动容器外底部，彻底消除 Compose 滚动容器 100ms 点击按压判定延迟，且始终高于手势条
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .luobiPressFeedback(enabled = !isStamping) {
+                                val cleanFirst = nextFirstThing.trim()
+                                if (syncToNextDay && cleanFirst.isNotBlank()) {
+                                    scope.launch {
+                                        val existingNext = onCheckNextDayFirstThing(date.plusDays(1))
+                                        if (existingNext != null && existingNext.title.trim() != cleanFirst) {
+                                            conflictNextFirstTodo = existingNext
+                                        } else {
+                                            executeSaveWithSealAnimation(syncFlag = true)
+                                        }
+                                    }
+                                } else {
+                                    executeSaveWithSealAnimation(syncFlag = false)
+                                }
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = LuoBiColors.StampVermilion,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (isStamping) "落印中…" else "落印保存",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = LuoBiColors.CardIvory,
+                            )
+                        }
+                    }
+                }
             }
 
             // 克制的朱砂「印」字落印叠加动效

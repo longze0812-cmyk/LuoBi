@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,7 +57,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -68,6 +66,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,9 +95,11 @@ import com.luobi.app.ui.components.formatDateTimeShort
 import com.luobi.app.ui.components.subjectColorOptionOf
 import com.luobi.app.ui.motion.LuoBiMotion
 import com.luobi.app.ui.motion.luobiPressFeedback
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 
@@ -145,7 +146,7 @@ fun ResourcesScreen(
     allSubjectsMap: Map<Long, SubjectEntity>,
     hasVaultPassphrase: Boolean,
     isVaultUnlocked: Boolean,
-    isTabActive: Boolean = true,
+    isTabActiveProvider: () -> Boolean = { true },
     hapticsEnabled: Boolean,
     externalToastMessage: String?,
     onConsumeExternalToast: () -> Unit,
@@ -181,22 +182,22 @@ fun ResourcesScreen(
     var deletingFolder by remember { mutableStateOf<ResourceFolderEntity?>(null) }
     var deletingItem by remember { mutableStateOf<ResourceItemEntity?>(null) }
 
-    if (externalToastMessage != null && isTabActive) {
-        LaunchedEffect(externalToastMessage, isTabActive) {
-            snackbarHostState.showSnackbar(externalToastMessage)
-            onConsumeExternalToast()
-        }
-    }
-
     val folderMap = remember(folders) { folders.associateBy { it.id } }
 
-    // 子文件夹或搜索态按系统返回键：先退出搜索或返回上一级文件夹，而不是直接退出整个 App
-    BackHandler(enabled = isTabActive && (searchQuery.isNotEmpty() || currentFolderId != null)) {
-        when {
-            searchQuery.isNotEmpty() -> searchQuery = ""
-            currentFolderId != null -> currentFolderId = folderMap[currentFolderId]?.parentId
-        }
-    }
+    // 隔离到独立子 Composable 中监听可见态，切走/切回底部 Tab 时不触发整个 ResourcesScreen 重组
+    ResourcesTabActiveEffects(
+        isTabActiveProvider = isTabActiveProvider,
+        externalToastMessage = externalToastMessage,
+        snackbarHostState = snackbarHostState,
+        onConsumeExternalToast = onConsumeExternalToast,
+        canHandleBack = searchQuery.isNotEmpty() || currentFolderId != null,
+        onHandleBack = {
+            when {
+                searchQuery.isNotEmpty() -> searchQuery = ""
+                currentFolderId != null -> currentFolderId = folderMap[currentFolderId]?.parentId
+            }
+        },
+    )
 
     // 面包屑路径（根 -> ... -> 当前文件夹）
     val breadcrumbs = remember(currentFolderId, folderMap) {
@@ -521,12 +522,7 @@ fun ResourcesScreen(
                             }
                         }
                     },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
 
                 // 3. 科目筛选胶囊条
@@ -952,7 +948,7 @@ fun ResourcesScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .luobiSafeNavBarPadding()
                     .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
                 Text(
@@ -1787,10 +1783,7 @@ private fun FolderNameDialog(
                 onValueChange = { name = it },
                 label = { Text("文件夹名称") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                ),
+                colors = luobiOutlinedTextFieldColors(),
             )
         },
         confirmButton = {
@@ -1807,6 +1800,25 @@ private fun FolderNameDialog(
             }
         },
     )
+}
+
+@Composable
+private fun ResourcesTabActiveEffects(
+    isTabActiveProvider: () -> Boolean,
+    externalToastMessage: String?,
+    snackbarHostState: SnackbarHostState,
+    onConsumeExternalToast: () -> Unit,
+    canHandleBack: Boolean,
+    onHandleBack: () -> Unit,
+) {
+    val isTabActive by remember { derivedStateOf { isTabActiveProvider() } }
+    if (externalToastMessage != null && isTabActive) {
+        LaunchedEffect(externalToastMessage, isTabActive) {
+            snackbarHostState.showSnackbar(externalToastMessage)
+            onConsumeExternalToast()
+        }
+    }
+    BackHandler(enabled = isTabActive && canHandleBack, onBack = onHandleBack)
 }
 
 fun resourceVisualSpec(item: ResourceItemEntity): Triple<ImageVector, Color, Color> {

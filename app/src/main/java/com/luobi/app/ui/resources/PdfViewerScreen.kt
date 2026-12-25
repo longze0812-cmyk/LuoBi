@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -46,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -87,6 +86,7 @@ import com.luobi.app.data.local.ResourceItemEntity
 import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -221,7 +221,7 @@ fun PdfViewerScreen(
             .fillMaxSize()
             .background(LuoBiColors.PaperBackground)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .luobiSafeNavBarPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // 顶部栏
@@ -552,10 +552,7 @@ fun PdfViewerScreen(
                     onValueChange = { s -> pageInput = s.filter { it.isDigit() }.take(4) },
                     label = { Text("页码（1 – $pageCount）") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(),
                 )
             },
             confirmButton = {

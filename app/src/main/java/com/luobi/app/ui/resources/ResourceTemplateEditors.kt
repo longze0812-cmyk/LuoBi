@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import com.luobi.app.ui.motion.luobiSafeNavBarPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -58,7 +58,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -111,6 +110,7 @@ import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -237,7 +237,7 @@ fun NoteResourceScreen(
             .fillMaxSize()
             .background(LuoBiColors.PaperBackground)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .luobiSafeNavBarPadding()
             .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -479,12 +479,7 @@ fun NoteResourceScreen(
                         placeholder = { Text("输入文档标题…") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = LuoBiColors.AccentPine,
-                            unfocusedBorderColor = LuoBiColors.DividerStroke,
-                            focusedContainerColor = LuoBiColors.CardIvory,
-                            unfocusedContainerColor = LuoBiColors.CardIvory,
-                        ),
+                        colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -502,12 +497,7 @@ fun NoteResourceScreen(
                             Text("在这里记录讲义摘录、解题思路或参考网址（含 http:// / https:// / www. 会自动识别高亮可点击）…")
                         },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = LuoBiColors.AccentPine,
-                            unfocusedBorderColor = LuoBiColors.DividerStroke,
-                            focusedContainerColor = LuoBiColors.CardIvory,
-                            unfocusedContainerColor = LuoBiColors.CardIvory,
-                        ),
+                        colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                     )
 
                     // 编辑态中自动识别的网址快捷打开条
@@ -847,7 +837,7 @@ fun LinkCardEditorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -885,12 +875,7 @@ fun LinkCardEditorSheet(
                 label = { Text("网站名称") },
                 placeholder = { Text("如：研招网 / B站高数强化课") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -903,12 +888,7 @@ fun LinkCardEditorSheet(
                 placeholder = { Text("https://yz.chsi.com.cn") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -921,12 +901,7 @@ fun LinkCardEditorSheet(
                 placeholder = { Text("用途说明、章节进度或下载入口提示…") },
                 minLines = 2,
                 maxLines = 4,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1088,7 +1063,7 @@ fun SecretAccountEditorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -1348,12 +1323,7 @@ fun SecretAccountEditorSheet(
                     label = { Text("平台名称 *") },
                     placeholder = { Text("如：研招网 / 校园图书馆 VPN / 网课题库") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
@@ -1364,12 +1334,7 @@ fun SecretAccountEditorSheet(
                     placeholder = { Text("https://…") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
@@ -1379,12 +1344,7 @@ fun SecretAccountEditorSheet(
                     label = { Text("账号") },
                     placeholder = { Text("手机号 / 邮箱 / 学号") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
@@ -1404,12 +1364,7 @@ fun SecretAccountEditorSheet(
                             )
                         }
                     },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
@@ -1420,12 +1375,7 @@ fun SecretAccountEditorSheet(
                     placeholder = { Text("密保提示、绑定的手机号等…") },
                     minLines = 2,
                     maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                        focusedContainerColor = LuoBiColors.CardIvory,
-                        unfocusedContainerColor = LuoBiColors.CardIvory,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -1606,7 +1556,7 @@ fun ImportDocumentConfirmSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .luobiSafeNavBarPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp, vertical = 16.dp),
         ) {
@@ -1630,12 +1580,7 @@ fun ImportDocumentConfirmSheet(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("资料显示标题") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LuoBiColors.AccentPine,
-                    unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    focusedContainerColor = LuoBiColors.CardIvory,
-                    unfocusedContainerColor = LuoBiColors.CardIvory,
-                ),
+                colors = luobiOutlinedTextFieldColors(containerColor = LuoBiColors.CardIvory),
             )
 
             Spacer(modifier = Modifier.height(12.dp))

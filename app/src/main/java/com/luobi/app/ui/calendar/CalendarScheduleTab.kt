@@ -12,7 +12,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,7 +54,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,8 +69,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +101,7 @@ import com.luobi.app.ui.motion.luobiPressFeedback
 import com.luobi.app.ui.motion.rememberLuoBiHaptic
 import com.luobi.app.ui.motion.rememberReduceMotion
 import com.luobi.app.ui.theme.LuoBiColors
+import com.luobi.app.ui.theme.luobiOutlinedTextFieldColors
 import com.luobi.app.ui.theme.tabular
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -144,6 +151,7 @@ fun CalendarScheduleTab(
     val haptic = rememberLuoBiHaptic(enabled = hapticsEnabled)
     val reduceMotion = rememberReduceMotion()
     val today = LocalTodayDate.current
+    val swipeThresholdPx = with(LocalDensity.current) { 28.dp.toPx() }
 
     var gridMode by remember { mutableStateOf(CalendarGridMode.MONTH) }
     var visibleMonth by remember { mutableStateOf(YearMonth.from(selectedDate)) }
@@ -249,11 +257,45 @@ fun CalendarScheduleTab(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
     ) {
-        // 1. 日历主体卡（支持月视图 / 周视图丝滑收展 + 快捷今天 + 4 维克制微标）
+        // 1. 日历主体卡（支持月视图 / 周视图丝滑收展 + 上推收起/下拉展开手势 + 快捷今天 + 4 维克制微标）
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(LuoBiMotion.pageSpec(reduceMotion = reduceMotion)),
+                .animateContentSize(LuoBiMotion.pageSpec(reduceMotion = reduceMotion))
+                .pointerInput(gridMode, swipeThresholdPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var totalDy = 0f
+                        var totalDx = 0f
+                        var triggered = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val delta = change.positionChange()
+                            totalDy += delta.y
+                            totalDx += delta.x
+                            val isVertical = kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx) * 1.15f
+                            if (!triggered && isVertical) {
+                                if (gridMode == CalendarGridMode.MONTH && totalDy < -swipeThresholdPx) {
+                                    triggered = true
+                                    change.consume()
+                                    haptic.confirm()
+                                    gridMode = CalendarGridMode.WEEK
+                                    visibleMonth = YearMonth.from(selectedDate)
+                                } else if (gridMode == CalendarGridMode.WEEK && totalDy > swipeThresholdPx) {
+                                    triggered = true
+                                    change.consume()
+                                    haptic.confirm()
+                                    gridMode = CalendarGridMode.MONTH
+                                    visibleMonth = YearMonth.from(selectedDate)
+                                }
+                            } else if (triggered) {
+                                change.consume()
+                            }
+                        }
+                    }
+                },
             shape = RoundedCornerShape(20.dp),
             color = LuoBiColors.CardIvory,
             border = BorderStroke(1.dp, LuoBiColors.DividerStroke),
@@ -482,6 +524,36 @@ fun CalendarScheduleTab(
                         )
                     }
                     LegendDotItem(color = LuoBiColors.StampVermilion, label = "复盘落印")
+                }
+
+                // 轻巧收展手柄条（支持轻点或上推/下拉切换月/周视图）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                haptic.confirm()
+                                gridMode = if (gridMode == CalendarGridMode.MONTH) {
+                                    CalendarGridMode.WEEK
+                                } else {
+                                    CalendarGridMode.MONTH
+                                }
+                                visibleMonth = YearMonth.from(selectedDate)
+                            },
+                        )
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(34.dp)
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(LuoBiColors.DividerStroke),
+                    )
                 }
             }
         }
@@ -1008,10 +1080,7 @@ fun CalendarScheduleTab(
                     onValueChange = { noteText = it },
                     placeholder = { Text("随手记下错题线索、词汇或想法…") },
                     maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LuoBiColors.AccentPine,
-                        unfocusedBorderColor = LuoBiColors.DividerStroke,
-                    ),
+                    colors = luobiOutlinedTextFieldColors(),
                 )
             },
             confirmButton = {
@@ -1071,7 +1140,12 @@ private fun CalendarDayCell(
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .border(width = if (isSelected) 1.3.dp else 0.8.dp, color = borderColor, shape = RoundedCornerShape(10.dp))
-            .luobiPressFeedback(onClick = onClick),
+            // 日历月视图有 42 个日期格，使用零额外协程/图层的轻量 clickable，大幅降低首次切进日历页的主线程开销
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
     ) {
         // 右上角照片微角标
         if (signals.hasPhoto && inCurrentMonth) {

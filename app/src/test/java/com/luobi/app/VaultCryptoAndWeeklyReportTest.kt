@@ -16,6 +16,7 @@ import com.luobi.app.ui.goal.GoalPosterRenderer
 import com.luobi.app.ui.goal.GoalPosterSpec
 import com.luobi.app.ui.resources.evaluatePassphraseStrength
 import com.luobi.app.ui.resources.sanitizeResourcePreviewSnippet
+import com.luobi.app.ui.theme.LuoBiSubjectPalette
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -226,5 +227,16 @@ class VaultCryptoAndWeeklyReportTest {
         val n = BackupRestoreManager.readUpTo(chunked, header)
         assertEquals(16, n)
         assertEquals("SQLite format 3\u0000", String(header, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun subjectPaletteHasExpandedUniqueColorsAndPosterHintsExcludeMomentsCopy() {
+        assertEquals(20, LuoBiSubjectPalette.size)
+        assertEquals(LuoBiSubjectPalette.size, LuoBiSubjectPalette.map { it.id }.toSet().size)
+        assertEquals(LuoBiSubjectPalette.size, LuoBiSubjectPalette.map { it.name }.toSet().size)
+        assertEquals(LuoBiSubjectPalette.size, LuoBiSubjectPalette.map { it.color }.toSet().size)
+        GoalPosterAspect.entries.forEach { aspect ->
+            assertFalse("Poster aspect hint should not mention 朋友圈", aspect.hint.contains("朋友圈"))
+        }
     }
 }

@@ -48,8 +48,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.luobi.app.R
 import com.luobi.app.data.local.DailyReviewEntity
 import com.luobi.app.data.local.GoalEntity
 import com.luobi.app.data.local.LocalPhotoManager
@@ -105,12 +111,11 @@ fun TodayScreen(
     dailyGoalMinutes: Int,
     streakDays: Int,
     firstThingTodo: TodoEntity?,
-    fallbackFirstThingText: String?,
-    fallbackFirstThingDone: Boolean,
     todayReview: DailyReviewEntity?,
     todayTodos: List<TodoEntity>,
     photosByTodoId: Map<Long, List<PhotoAttachmentEntity>>,
-    timerState: FocusTimerUiState,
+    timerFlow: StateFlow<FocusTimerUiState>,
+    isTodayVisibleProvider: () -> Boolean = { true },
     hapticsEnabled: Boolean,
     hasAnyHistoricalData: Boolean,
     showBackupOverdueBanner: Boolean = false,
@@ -136,9 +141,11 @@ fun TodayScreen(
     val todayDateText = remember(today) { formatChineseDate(today) }
     val todayFocusedMinutes = (todayTotalSeconds / 60L).toInt()
     val isFirstInstallEmpty = activeSubjects.isEmpty() && !hasAnyHistoricalData
+    // 仅订阅“是否有运行中计时”布尔值，避免每秒走时或切 Tab 触发整个 TodayScreen 重组
+    val hasActiveTimer by remember(timerFlow) {
+        timerFlow.map { it.isActiveSession }.distinctUntilChanged()
+    }.collectAsState(initial = timerFlow.value.isActiveSession)
 
-    val resolvedFirstThingText = firstThingTodo?.title ?: fallbackFirstThingText
-    val resolvedFirstThingDone = firstThingTodo?.isDone ?: fallbackFirstThingDone
     // 顶部专属卡已展示「坐下第一件事」时，下方「今日重点」仅展示其余待办避免重复
     val focusTodos = remember(todayTodos, firstThingTodo) {
         if (firstThingTodo != null) todayTodos.filter { it.id != firstThingTodo.id }
@@ -217,11 +224,12 @@ fun TodayScreen(
             }
         }
 
-        // 若后台有正在进行/暂停的专注计时，顶部优雅提示可一键返回
-        if (timerState.isActiveSession) {
+        // 若后台有正在进行/暂停的专注计时，顶部优雅提示可一键返回（仅在独立小组件内按秒订阅，切走 Tab 自动暂停订阅）
+        if (hasActiveTimer) {
             Spacer(modifier = Modifier.height(8.dp))
-            ActiveTimerBanner(
-                timerState = timerState,
+            TodayActiveTimerBannerHost(
+                timerFlow = timerFlow,
+                isTodayVisibleProvider = isTodayVisibleProvider,
                 onClick = onResumeActiveTimerClick,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
@@ -345,10 +353,10 @@ fun TodayScreen(
                 goalMinutes = dailyGoalMinutes,
                 streakDays = streakDays,
                 selectedSubjectName = selectedSubject?.name,
-                hasActiveTimer = timerState.isActiveSession,
+                hasActiveTimer = hasActiveTimer,
                 onStartClick = {
                     haptic.confirm()
-                    if (timerState.isActiveSession) {
+                    if (hasActiveTimer) {
                         onResumeActiveTimerClick()
                     } else if (selectedSubject == null) {
                         onSubjectsClick()
@@ -370,20 +378,20 @@ fun TodayScreen(
             }
         }
 
-        // 「坐下第一件事」：解除双重 alpha 叠乘，确保 2–3 行文字均有清晰完整的逐行墨线划过
-        if (!resolvedFirstThingText.isNullOrBlank()) {
+        // 「坐下第一件事」：严格以当日标记为 isFirstThing 的待办作为唯一数据源，关闭后立即同步隐藏
+        if (firstThingTodo != null && firstThingTodo.title.isNotBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 FirstThingCard(
-                    text = resolvedFirstThingText,
-                    isDone = resolvedFirstThingDone,
-                    hasNoteOrPhoto = firstThingTodo != null &&
-                        (firstThingTodo.note.isNotBlank() || photosByTodoId[firstThingTodo.id].orEmpty().isNotEmpty()),
+                    text = firstThingTodo.title,
+                    isDone = firstThingTodo.isDone,
+                    hasNoteOrPhoto = firstThingTodo.note.isNotBlank() ||
+                        photosByTodoId[firstThingTodo.id].orEmpty().isNotEmpty(),
                     onToggle = {
                         haptic.confirm()
                         onToggleFirstThing()
                     },
-                    onEdit = firstThingTodo?.let { todo -> { onEditFirstThingTodo(todo) } },
+                    onEdit = { onEditFirstThingTodo(firstThingTodo) },
                 )
             }
         }
@@ -522,6 +530,37 @@ fun TodayScreen(
 }
 
 @Composable
+private fun TodayActiveTimerBannerHost(
+    timerFlow: StateFlow<FocusTimerUiState>,
+    isTodayVisibleProvider: () -> Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isVisible by remember { derivedStateOf { isTodayVisibleProvider() } }
+    val secondTickFlow = remember(timerFlow) {
+        timerFlow.distinctUntilChanged { old, new ->
+            old.status == new.status &&
+                old.mode == new.mode &&
+                old.subjectId == new.subjectId &&
+                old.subjectName == new.subjectName &&
+                old.displaySeconds == new.displaySeconds
+        }
+    }
+    val timerState = if (isVisible) {
+        secondTickFlow.collectAsState(initial = timerFlow.value).value
+    } else {
+        timerFlow.value
+    }
+    if (timerState.isActiveSession) {
+        ActiveTimerBanner(
+            timerState = timerState,
+            onClick = onClick,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
 private fun ActiveTimerBanner(
     timerState: FocusTimerUiState,
     onClick: () -> Unit,
@@ -601,11 +640,14 @@ private fun GoalCountdownCard(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val bgFile = remember(bgPhotoPath) {
-        if (bgPhotoPath.isBlank()) null
-        else LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
+    val bgModel: Any = remember(bgPhotoPath) {
+        if (bgPhotoPath.isBlank()) {
+            R.drawable.bg_goal_default
+        } else {
+            LocalPhotoManager.resolveFile(context, bgPhotoPath).takeIf { it.exists() }
+                ?: R.drawable.bg_goal_default
+        }
     }
-    val hasPhoto = bgFile != null
 
     Surface(
         modifier = Modifier
@@ -615,108 +657,42 @@ private fun GoalCountdownCard(
         color = LuoBiColors.CardIvory,
         border = BorderStroke(
             width = 1.dp,
-            color = if (hasPhoto) LuoBiColors.InkPrimary.copy(alpha = 0.14f) else LuoBiColors.DividerStroke,
+            color = LuoBiColors.InkPrimary.copy(alpha = 0.14f),
         ),
     ) {
-        if (bgFile != null) {
-            val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(scrimLevel)
-            val textShadow = Shadow(
-                color = Color.Black.copy(alpha = 0.45f),
-                offset = Offset(0f, 1.5f),
-                blurRadius = 6f,
+        val (topA, midA, botA) = GoalPosterRenderer.scrimAlphasForLevel(scrimLevel)
+        val textShadow = Shadow(
+            color = Color.Black.copy(alpha = 0.45f),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 6f,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 92.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = bgModel,
+                contentDescription = "目标倒计时背景照",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
             )
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 92.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                AsyncImage(
-                    model = bgFile,
-                    contentDescription = "目标倒计时背景照",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
-                )
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to Color(0xFF14120F).copy(alpha = botA),
-                                0.55f to Color(0xFF161310).copy(alpha = midA),
-                                1f to Color(0xFF14120F).copy(alpha = (topA + 0.18f).coerceAtMost(0.85f)),
-                            ),
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to Color(0xFF14120F).copy(alpha = botA),
+                            0.55f to Color(0xFF161310).copy(alpha = midA),
+                            1f to Color(0xFF14120F).copy(alpha = (topA + 0.18f).coerceAtMost(0.85f)),
                         ),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFE78E78)),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium.copy(shadow = textShadow),
-                                color = Color(0xFFFFFDF9),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
-                            color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 15.dp),
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = "还有 ",
-                            style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
-                            color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
-                            modifier = Modifier.padding(bottom = 5.dp),
-                        )
-                        Text(
-                            text = daysRemaining.toString(),
-                            style = MaterialTheme.typography.displayLarge.tabular().copy(
-                                fontSize = 34.sp,
-                                lineHeight = 38.sp,
-                                fontWeight = FontWeight.Bold,
-                                shadow = textShadow,
-                            ),
-                            color = Color(0xFFFFFDF9),
-                        )
-                        Text(
-                            text = " 天",
-                            style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
-                            color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
-                            modifier = Modifier.padding(bottom = 5.dp),
-                        )
-                    }
-                }
-            }
-        } else {
+                    ),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -726,45 +702,53 @@ private fun GoalCountdownCard(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(LuoBiColors.StampVermilion),
+                                .background(Color(0xFFE78E78)),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = LuoBiColors.InkPrimary,
+                            style = MaterialTheme.typography.titleMedium.copy(shadow = textShadow),
+                            color = Color(0xFFFFFDF9),
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LuoBiColors.InkSecondary,
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
+                        color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 15.dp),
                     )
                 }
 
+                Spacer(modifier = Modifier.width(10.dp))
+
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = "还有 ",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LuoBiColors.InkSecondary,
-                        modifier = Modifier.padding(bottom = 4.dp),
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
+                        color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
+                        modifier = Modifier.padding(bottom = 5.dp),
                     )
                     Text(
                         text = daysRemaining.toString(),
-                        style = MaterialTheme.typography.displayLarge.tabular().copy(fontSize = 30.sp, lineHeight = 34.sp),
-                        color = LuoBiColors.StampVermilion,
+                        style = MaterialTheme.typography.displayLarge.tabular().copy(
+                            fontSize = 34.sp,
+                            lineHeight = 38.sp,
+                            fontWeight = FontWeight.Bold,
+                            shadow = textShadow,
+                        ),
+                        color = Color(0xFFFFFDF9),
                     )
                     Text(
                         text = " 天",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LuoBiColors.InkSecondary,
-                        modifier = Modifier.padding(bottom = 4.dp),
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = textShadow),
+                        color = Color(0xFFF4EEE4).copy(alpha = 0.92f),
+                        modifier = Modifier.padding(bottom = 5.dp),
                     )
                 }
             }
@@ -797,7 +781,7 @@ private fun EmptyGoalCard(onClick: () -> Unit) {
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "记下考研、考公倒计时，可设激励背景照并存图发朋友圈",
+                    text = "记下考研、考公倒计时，可设激励背景照并一键存图",
                     style = MaterialTheme.typography.labelMedium,
                     color = LuoBiColors.InkSecondary,
                 )

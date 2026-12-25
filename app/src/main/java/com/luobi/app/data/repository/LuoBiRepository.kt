@@ -1179,6 +1179,9 @@ class LuoBiRepository(
 
     suspend fun restoreDeletedTodo(snapshot: DeletedTodoSnapshot) {
         database.withTransaction {
+            if (snapshot.todo.isFirstThing) {
+                calendarReviewDao.clearFirstThingForDate(snapshot.todo.dateEpochDay)
+            }
             val restoredId = todayDao.insertTodo(snapshot.todo)
             if (snapshot.photos.isNotEmpty()) {
                 calendarReviewDao.insertPhotos(
